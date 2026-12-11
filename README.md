@@ -125,7 +125,7 @@ Lower Octave (C to B):
 | `,` / `/` (or `Fn + ←/→`) | Previous / Next Patch |
 | `'` | Cycle Engine (`JUNO` / `DX7` / `PIANO`) |
 | `[` / `]` | Adjust Groove **Swing** (`50%` straight – `75%` heavy shuffle) |
-| `o` | Toggle **Mono** (fast, built-in speaker) / **Stereo** (3.5mm headphones) |
+| `o` | Cycle Output Mode: **Mono** (built-in speaker) → **Stereo** (3.5mm headphones) → **PO-SYNC** (Left = 2 PPQN click track, Right = mono audio for Pocket Operators / Volcas) |
 
 ### 5. `MIX` View (`MX`) — 4-Channel Mixer
 | Key | Action |
@@ -134,14 +134,14 @@ Lower Octave (C to B):
 | `;` / `.` (or `Fn + ↑/↓`) | Adjust Channel Volume +5% / -5% |
 | `1` / `2` / `3` / `4` | Toggle Mute on Track `1`–`4` |
 | `s` | Toggle **Solo** on selected channel |
-| `o` | Toggle **Mono / Stereo** output |
+| `o` | Cycle Output Mode (**Mono** → **Stereo** → **PO-SYNC**) |
 | `[` / `]` | Adjust Groove **Swing** (`50%`–`75%`) |
 
 ---
 
 ## Screen Layout
 
-- **Top Bar**: `POND` / `REC*` badge | View Tabs (`PL SQ DR SY MX`) | Play/Stop + BPM | Stereo/Mono VU Meter | Core 0 DSP Load % | `M`/`S` Output Mode
+- **Top Bar**: `POND` / `REC*` badge | View Tabs (`PL SQ DR SY MX`) | Play/Stop + BPM | Stereo/Mono VU Meter | Core 0 DSP Load % | `M`/`S`/`P` Output Mode
 - **Center Stage**: Full focus on active page (`PLAY`, `SEQ`, `DRUM`, `SYNTH`, `MIX`) or Help Overlay
 - **Bottom Strip**: Persistent live track status/mute strip (`1:LD 2:BS 3:KY 4:DR`) with live pulse LEDs + `` `:HLP `` shortcut reminder (temporarily switches to cyan Toast Banner on edits)
 

@@ -1,3 +1,17 @@
+/**
+ * @file audio_engine.h
+ * @brief Core 0 real-time audio engine, AMY synthesizer wrapper, and 4-track sequencer.
+ *
+ * POND uses a strict dual-core split on the ESP32-S3:
+ *   - Core 1 (Arduino `loop()`): scans the keyboard, edits UI state (`DawState`),
+ *     draws the LCD, and enqueues lightweight `AudioCmd` messages into `_cmdQueue`.
+ *   - Core 0 (`PondAudio` FreeRTOS task): owns all AMY calls, the sample-accurate
+ *     sequencer, the ES8311/I2S speaker handoff, and the PO-SYNC pulse generator.
+ *
+ * Because only Core 0 ever mutates AMY state or the sequencer's copy of the pattern,
+ * there are NO mutexes in the audio callback path—guaranteeing glitch-free timing.
+ */
+
 #pragma once
 
 #include "daw_types.h"
@@ -7,69 +21,151 @@
 
 namespace pond {
 
+/**
+ * @brief Dedicated Core 0 DSP + Sequencer host for POND.
+ *
+ * All public methods (except `begin()`) are thread-safe wrappers meant to be called
+ * from Core 1. They package parameters into an `AudioCmd` struct and push it onto
+ * the FreeRTOS command queue (`_cmdQueue`) without blocking.
+ */
 class AudioEngine {
 public:
+    /**
+     * @brief Copies initial DAW state, configures I2S speaker hardware, creates the
+     *        FreeRTOS command queue, and spawns the `PondAudio` task on Core 0.
+     * @param initialState Snapshot of tracks, pattern, BPM, swing, volume, and output mode.
+     * @return true if the queue and Core 0 task were created successfully.
+     */
     bool begin(const DawState& initialState);
 
-    // Thread-safe command enqueue (called from Core 1)
+    // -------------------------------------------------------------------------
+    // Thread-safe Core 1 -> Core 0 command helpers (non-blocking queue sends)
+    // -------------------------------------------------------------------------
+
+    /** @brief Enqueues a raw `AudioCmd` onto `_cmdQueue` (non-blocking, timeout = 0). */
     bool sendCmd(const AudioCmd& cmd);
+
+    /** @brief Triggers a live MIDI note on `track` (0..3) with velocity in [0.0, 1.0]. */
     void noteOn(uint8_t track, uint8_t note, float velocity = 0.85f);
+
+    /** @brief Releases a live MIDI note on `track` (0..3). */
     void noteOff(uint8_t track, uint8_t note);
+
+    /** @brief Panic: silences every AMY synth channel (1, 2, 3, 10) immediately. */
     void allNotesOff();
+
+    /** @brief Switches a melodic track's synth engine (Juno/DX7/Piano) and preset index. */
     void setTrackPatch(uint8_t track, EngineType engine, uint8_t patchIdx);
+
+    /** @brief Updates a single 16th-note step in a melodic track's pattern on Core 0. */
     void setMelodicStep(uint8_t track, uint8_t step, const MelodicStep& st);
+
+    /** @brief Updates the 8-lane hit and accent bitmasks for one drum step (0..15). */
     void setDrumStep(uint8_t step, uint8_t hitMask, uint8_t accentMask);
+
+    /**
+     * @brief Clears all 16 steps of a track.
+     * @param track    Track index (0..2 melodic, 3 drums).
+     * @param drumLane For track 3 only: 0..7 clears one drum lane; `0xFF` clears all 8 lanes.
+     */
     void clearTrack(uint8_t track, uint8_t drumLane = 0xFF);
+
+    /** @brief Sets hardware speaker master volume (`vol` clamped to [0.0, 1.0]). */
     void setMasterVolume(float vol);
+
+    /** @brief Sets sequencer tempo in BPM (valid range: 40..240). */
     void setBpm(uint16_t bpm);
+
+    /** @brief Sets 16th-note shuffle/swing percentage (50 = straight, up to 75 = heavy swing). */
     void setSwing(uint8_t swingPct);
+
+    /** @brief Switches output routing between `OUT_MONO`, `OUT_STEREO`, and `OUT_PO_SYNC`. */
     void setOutputMode(OutputMode mode);
+
+    /** @brief Toggles sequencer transport between playing and stopped/paused. */
     void toggleTransport();
+
+    /** @brief Stops sequencer playback, resets playhead to step 0, and silences active seq notes. */
     void stopTransport();
+
+    /** @brief Mutes or unmutes a track (silencing any held sequencer note if muted). */
     void setTrackMute(uint8_t track, bool muted);
+
+    /** @brief Sets per-track mix gain multiplier (typically [0.0, 1.0]). */
     void setTrackVolume(uint8_t track, float vol);
 
+    /**
+     * @brief Read-only access to live Core 0 -> Core 1 telemetry (VU peaks, playhead, CPU load).
+     *
+     * Core 0 writes fields continuously and Core 1 reads them for the GUI; fields are
+     * `volatile` scalar values where an occasional 1-frame stale read is harmless.
+     */
     const AudioTelemetry& telemetry() const { return _telemetry; }
 
 private:
+    /** @brief Static FreeRTOS task trampoline that casts `arg` back to `AudioEngine*`. */
     static void audioTaskEntry(void* arg);
+
+    /** @brief Infinite Core 0 audio loop: drain commands -> step sequencer -> render AMY -> push I2S. */
     void audioTaskLoop();
 
-    void configureSpeaker(bool mono); // actual hw control layer, we still need this 
+    /**
+     * @brief Reconfigures the Cardputer ADV's ES8311 + I2S speaker peripheral.
+     * @param mono true for 1-channel mono DMA (256 B/block); false for 2-channel stereo DMA
+     *             (512 B/block, used by both `OUT_STEREO` and `OUT_PO_SYNC`).
+     */
+    void configureSpeaker(bool mono);
+
+    /** @brief Initializes AMY inside the Core 0 task, loads the 808 kit + 3 synth tracks, and plays the boot chime. */
     void initAmy();
+
+    /** @brief Executes a single dequeued `AudioCmd` on Core 0. */
     void applyCmd(const AudioCmd& cmd);
+
+    /** @brief Configures AMY synth channel (1..3) with voice count and patch number for a melodic track. */
     void configureSynthTrack(uint8_t track, EngineType engine, uint8_t patchIdx);
+
+    /** @brief Maps POND track index (0..3) to AMY synth/MIDI channel (1, 2, 3, 10). */
     uint8_t synthChannelForTrack(uint8_t track) const;
 
+    /** @brief Advances the sample-accurate sequencer clock and melodic note gates by `samplesRendered` frames. */
     void advanceSequencer(uint32_t samplesRendered);
+
+    /** @brief Fires all melodic notes, drum hits, and (if enabled) PO-SYNC click pulse for `step` (0..15). */
     void triggerStep(uint8_t step);
+
+    /** @brief Sends note-off to AMY for whichever sequencer note is currently held on melodic `track`. */
     void releaseSeqNote(uint8_t track);
+
+    /** @brief Computes exact length of `step` in audio frames (samples), applying `_bpm` and `_swingPct`. */
     double stepDurationSamples(uint8_t step) const;
 
-    QueueHandle_t _cmdQueue = nullptr;
-    TaskHandle_t _taskHandle = nullptr;
-    AudioTelemetry _telemetry = {};
+    QueueHandle_t _cmdQueue = nullptr;   ///< FreeRTOS FIFO queue carrying `AudioCmd` from Core 1 -> Core 0.
+    TaskHandle_t _taskHandle = nullptr;  ///< Handle to the pinned Core 0 `PondAudio` FreeRTOS task.
+    AudioTelemetry _telemetry = {};      ///< Shared lock-free telemetry written by Core 0, read by Core 1.
 
-    // Core 0 owned playback state (lock-free, updated via AudioCmd queue)
-    TrackConfig _tracks[NUM_TRACKS];
-    Pattern _pattern;
-    uint16_t _bpm = 120;
-    uint8_t _swingPct = 50;
-    float _masterVol = 0.80f;
-    OutputMode _outputMode = OUT_MONO;
-    bool _playing = false;
-    int32_t _syncPulseRemain = 0; // PO_SYNC pulse countdown in samples
+    // Core 0 owned playback state (lock-free, mutated exclusively via applyCmd / sequencer)
+    TrackConfig _tracks[NUM_TRACKS];     ///< Core 0 mirror of each track's engine, patch, mute, and volume.
+    Pattern _pattern;                    ///< Core 0 mirror of the active 16-step melodic + drum pattern.
+    uint16_t _bpm = 120;                 ///< Current sequencer tempo in beats per minute.
+    uint8_t _swingPct = 50;              ///< Swing ratio (50 = straight 50/50, 66 = triplet swing).
+    float _masterVol = 0.80f;            ///< Hardware codec volume [0.0, 1.0].
+    OutputMode _outputMode = OUT_MONO;   ///< Current output routing: Mono, Stereo, or PO-SYNC (L=clock, R=mono).
+    bool _playing = false;               ///< True while the 16-step sequencer transport is running.
+    int32_t _syncPulseRemain = 0;        ///< Remaining samples for the active 2.5 ms PO-SYNC high pulse on L channel.
 
-    uint8_t _currentStep = 0;
-    double _sampleAccum = 0.0;
-    int8_t _seqActiveNote[NUM_MELODIC_TRACKS] = {-1, -1, -1};
-    int32_t _seqGateRemain[NUM_MELODIC_TRACKS] = {0, 0, 0};
+    uint8_t _currentStep = 0;            ///< Currently playing sequencer step (0..15).
+    double _sampleAccum = 0.0;           ///< Fractional audio-frame accumulator for drift-free step timing.
+    int8_t _seqActiveNote[NUM_MELODIC_TRACKS] = {-1, -1, -1}; ///< Currently sounding sequencer MIDI note per track (-1 = none).
+    int32_t _seqGateRemain[NUM_MELODIC_TRACKS] = {0, 0, 0};   ///< Samples left until `_seqActiveNote[t]` is released.
 
-    // Triple-buffered PCM ring for zero-race handoff to M5Speaker
+    // Triple-buffered PCM ring for zero-race handoff to M5Speaker.
+    // M5Speaker.playRaw() queues a pointer to our buffer asynchronously (up to 2 queued buffers),
+    // so using 3 rotating slots ensures Core 0 never overwrites a buffer while I2S DMA is still reading it.
     static constexpr size_t RING_SLOTS = 3;
-    static constexpr size_t MAX_BLOCK_SAMPLES = 256 * 2;
+    static constexpr size_t MAX_BLOCK_SAMPLES = 256 * 2; ///< Worst-case capacity (256 frames * 2 channels).
     int16_t _audioRing[RING_SLOTS][MAX_BLOCK_SAMPLES] = {};
-    size_t _ringWriteIdx = 0;
+    size_t _ringWriteIdx = 0;            ///< Next ring slot index (cycles 0 -> 1 -> 2 -> 0).
 };
 
 } // namespace pond

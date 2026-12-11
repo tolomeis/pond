@@ -1,3 +1,18 @@
+/**
+ * @file input_manager.cpp
+ * @brief Core 1 keyboard polling, polyphonic piano/drum input, Live REC, and per-view editing.
+ *
+ * Design pattern used throughout this file:
+ *   - Every edit updates TWO places:
+ *       1. `state` (Core 1's `DawState`) + `state.dirty = true` so the LCD repaints immediately.
+ *       2. `audio.*(...)` which pushes an `AudioCmd` to Core 0 so the real-time synth/sequencer
+ *          receives the exact same change on the very next 2.9 ms audio block.
+ *   - Notice `const bool noMod = (!ks.fn && !ks.ctrl && !ks.alt);`:
+ *     On Cardputer, `Fn + key` produces special symbols (arrows, F1..F12, Backtick, Esc), so
+ *     guarding plain character shortcuts with `noMod` prevents `Fn + ;` (Up arrow) from ALSO
+ *     triggering plain `;` on the same tick.
+ */
+
 #include "input_manager.h"
 #include "adv_keyboard_reader.h"
 #include "patch_names.h"
@@ -10,6 +25,13 @@
 
 namespace pond {
 
+/**
+ * @brief Initializes the Cardputer keyboard driver.
+ *
+ * Note: `main.cpp` calls `M5Cardputer.begin(cfg, false)` (`enableKeyboard = false`) so the
+ * stock `TCA8418KeyboardReader` is never attached; here we inject our custom
+ * `AdvTcaKeyboardReader` (via `std::make_unique`) that drains the full hardware FIFO per poll.
+ */
 void InputManager::begin() {
     memset(_prevCharDown, 0, sizeof(_prevCharDown));
 
@@ -21,12 +43,20 @@ void InputManager::begin() {
     }
 }
 
+/**
+ * @brief Shows a short status toast message in the bottom strip for `durationMs` milliseconds.
+ */
 void InputManager::showToast(DawState& state, const char* msg, uint32_t durationMs) {
     snprintf(state.toastText, sizeof(state.toastText), "%s", msg);
     state.toastUntilMs = millis() + durationMs;
     state.dirty = true;
 }
 
+/**
+ * @brief Sends `noteOff` for all currently held live keys (e.g., when switching tracks/octaves/views).
+ *
+ * Prevents "stuck notes" if the user changes octave or switches views while still holding a key.
+ */
 void InputManager::releaseAllNotes(DawState& state, AudioEngine& audio) {
     for (int n = 0; n < 128; ++n) {
         if (state.pressedNotes[n]) {
@@ -37,6 +67,16 @@ void InputManager::releaseAllNotes(DawState& state, AudioEngine& audio) {
     }
 }
 
+/**
+ * @brief Maps a lower-case Cardputer QWERTY key to a 2.5-octave chromatic MIDI note number.
+ *
+ * Standard tracker / Ableton two-row piano layout:
+ *   - Lower row (`Z X C V B N M` = white keys, `S D G H J` = black keys): C..B at `octave`
+ *   - Upper row (`Q W E R T Y U I O P` = white keys, `2 3 5 6 7 9 0` = black keys): C..E above
+ *
+ * MIDI formula: `midi = (octave + 1) * 12 + semitoneOffset` (so `octave = 4, offset = 0` -> `60 = C4`).
+ * @return MIDI note number in [1, 127], or -1 if `c` is not a piano key.
+ */
 int InputManager::mapMelodicKeyToMidi(char c, int8_t octave) const {
     int offset = -1;
     switch (c) {
@@ -80,20 +120,30 @@ int InputManager::mapMelodicKeyToMidi(char c, int8_t octave) const {
     return midi;
 }
 
+/**
+ * @brief Maps bottom-row finger-drumming keys (`z..m` + `a`) to the 8 drum kit lanes (0..7).
+ * @return Lane index 0..7, or -1 if `c` is not a drum pad key.
+ */
 int InputManager::mapDrumKeyToLane(char c) const {
     switch (c) {
-        case 'z': return 0; // BD
-        case 'x': return 1; // SD
-        case 'c': return 2; // CP
-        case 'v': return 3; // CH
-        case 'b': return 4; // OH
-        case 'n': return 5; // LT
-        case 'm': return 6; // CB
-        case 'a': return 7; // MA
+        case 'z': return 0; // BD (Kick)
+        case 'x': return 1; // SD (Snare)
+        case 'c': return 2; // CP (Clap)
+        case 'v': return 3; // CH (Closed Hat)
+        case 'b': return 4; // OH (Open Hat)
+        case 'n': return 5; // LT (Low Tom)
+        case 'm': return 6; // CB (Cowbell)
+        case 'a': return 7; // MA (Maracas)
         default:  return -1;
     }
 }
 
+/**
+ * @brief Steps a melodic track's preset forward (`delta = +1`) or backward (`delta = -1`).
+ *
+ * Notice `(patchIdx + delta + maxP) % maxP`: adding `maxP` before `%` ensures negative
+ * `delta` wraps around cleanly to `maxP - 1` (in C++, `-1 % 128` is `-1`, not `127`!).
+ */
 void InputManager::cycleTrackPatch(DawState& state, AudioEngine& audio, uint8_t track, int delta) {
     if (track >= NUM_MELODIC_TRACKS) return;
     TrackConfig& tr = state.tracks[track];
@@ -108,6 +158,11 @@ void InputManager::cycleTrackPatch(DawState& state, AudioEngine& audio, uint8_t 
     showToast(state, lbl);
 }
 
+/**
+ * @brief Cycles a melodic track through the 3 melodic synth engines: Juno -> DX7 -> Piano.
+ *
+ * Resets `patchIdx` to 0 so the new engine always starts on a valid preset.
+ */
 void InputManager::cycleTrackEngine(DawState& state, AudioEngine& audio, uint8_t track) {
     if (track >= NUM_MELODIC_TRACKS) return;
     TrackConfig& tr = state.tracks[track];
@@ -122,12 +177,21 @@ void InputManager::cycleTrackEngine(DawState& state, AudioEngine& audio, uint8_t
     showToast(state, msg);
 }
 
+/**
+ * @brief Polls keyboard + G0 button once and dispatches global + active-view commands.
+ *
+ * Called every ~1 ms from Core 1's `loop()`.
+ * Why we call `updateKeyList()` and `updateKeysState()` manually here:
+ *   `M5Cardputer.update()` only updates `Keyboard` if `M5Cardputer.begin()` enabled it.
+ *   Because we injected `AdvTcaKeyboardReader` ourselves, calling those two methods explicitly
+ *   drains the TCA8418 I2C FIFO and rebuilds `keysState()` on every tick.
+ */
 void InputManager::update(DawState& state, AudioEngine& audio) {
     M5Cardputer.update();
     M5Cardputer.Keyboard.updateKeyList();
     M5Cardputer.Keyboard.updateKeysState();
 
-    // Hardware G0 button toggles groove transport
+    // Hardware G0 button (top-left of Cardputer) toggles Play / Stop from any view
     if (M5Cardputer.BtnA.wasPressed()) {
         state.playing = !state.playing;
         audio.toggleTransport();
@@ -136,6 +200,8 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
 
     const auto& ks = M5Cardputer.Keyboard.keysState();
 
+    // C++ lambda for rising-edge detection: returns true ONLY on the first poll a key goes
+    // from released (false) to pressed (true), and updates `prev` in place.
     auto rising = [](bool cur, bool& prev) -> bool {
         bool edge = cur && !prev;
         prev = cur;
@@ -159,18 +225,23 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
     const bool f11Edge   = rising(ks.f11, _prevF11);
     const bool f12Edge   = rising(ks.f12, _prevF12);
 
+    // Flatten currently held printable keys into a fast 128-byte ASCII lookup table (lowercased
+    // so Shift + key still maps to the same physical key slot).
     bool curCharDown[128] = {false};
     for (char raw : ks.word) {
         unsigned char c = static_cast<unsigned char>(tolower(static_cast<unsigned char>(raw)));
         if (c < 128) curCharDown[c] = true;
     }
 
+    // Rising-edge helper for ASCII character keys (`[&]` captures `curCharDown` and `this` by reference)
     auto charJustPressed = [&](char ch) -> bool {
         unsigned char idx = static_cast<unsigned char>(ch);
         return curCharDown[idx] && !_prevCharDown[idx];
     };
 
-    // Context Help Overlay toggle with ` (backtick)
+    // Context Help Overlay toggle with ` (backtick).
+    // Remember to copy `curCharDown -> _prevCharDown` before any early `return` so the edge
+    // detector stays synchronized on the next tick!
     if (!ks.fn && charJustPressed('`')) {
         state.showHelp = !state.showHelp;
         state.dirty = true;
@@ -178,6 +249,7 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
         return;
     }
 
+    // While help overlay is open, swallow normal DAW keys; any confirm/nav key closes it
     if (state.showHelp) {
         if (escEdge || tabEdge || enterEdge || spaceEdge) {
             state.showHelp = false;
@@ -187,7 +259,11 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
         return;
     }
 
-    // --- GLOBAL CONTROLS ---
+    // =========================================================================
+    // GLOBAL CONTROLS (active in all 5 views)
+    // =========================================================================
+
+    // Tab cycles through views: PLAY -> SEQ -> DRUM -> SYNTH -> MIX -> PLAY
     if (tabEdge) {
         releaseAllNotes(state, audio);
         state.view = static_cast<ViewMode>((state.view + 1) % VIEW_COUNT);
@@ -196,12 +272,14 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
         showToast(state, msg, 750);
     }
 
+    // Space toggles sequencer transport Play / Stop
     if (spaceEdge) {
         state.playing = !state.playing;
         audio.toggleTransport();
         showToast(state, state.playing ? "PLAY" : "STOPPED", 750);
     }
 
+    // Esc (Fn + `) = Panic: stop sequencer, disarm REC, silence all 4 AMY synths
     if (escEdge) {
         releaseAllNotes(state, audio);
         state.playing = false;
@@ -211,7 +289,7 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
         showToast(state, "PANIC: ALL OFF");
     }
 
-    // Fn + 1..4: Global Track Select (T1 LEAD / T2 BASS / T3 KEYS / T4 808)
+    // Fn + 1..4 (F1..F4): Global Track Select (T1 LEAD / T2 BASS / T3 KEYS / T4 808)
     auto selectTrack = [&](uint8_t tr) {
         releaseAllNotes(state, audio);
         state.activeTrack = tr;
@@ -242,7 +320,7 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
         showToast(state, msg);
     }
 
-    // Plain - / =: Global Master Volume
+    // Plain - / =: Global Master Volume (-5% / +5%)
     if (!ks.fn && !ks.ctrl && !ks.alt) {
         if (charJustPressed('-')) {
             state.masterVol -= 0.05f;
@@ -262,11 +340,17 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
         }
     }
 
-    // --- PER-VIEW INTERACTION ---
+    // =========================================================================
+    // PER-VIEW INTERACTION
+    // =========================================================================
     const bool noMod = (!ks.fn && !ks.ctrl && !ks.alt);
 
     if (state.view == VIEW_PLAY) {
-        // Enter toggles Live Record into active track
+        // ---------------------------------------------------------------------
+        // VIEW_PLAY: Live polyphonic keyboard / 808 finger-drumming + Live REC
+        // ---------------------------------------------------------------------
+
+        // Enter toggles Live Record arming (records live notes quantized onto current playhead step)
         if (enterEdge) {
             state.liveRec = !state.liveRec;
             showToast(state, state.liveRec ? "LIVE REC ARMED" : "REC OFF", 900);
@@ -287,6 +371,7 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
         }
 
         if (noMod) {
+            // [ / ] shift keyboard octave down/up (C1..C6)
             if (charJustPressed('[')) {
                 if (state.octave > 1) {
                     releaseAllNotes(state, audio);
@@ -303,12 +388,15 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
                     showToast(state, msg);
                 }
             }
+            // , / . browse presets; ' cycles synth engine (Juno / DX7 / Piano)
             if (charJustPressed(',')) cycleTrackPatch(state, audio, state.activeTrack, -1);
             if (charJustPressed('.')) cycleTrackPatch(state, audio, state.activeTrack, +1);
             if (charJustPressed('\'')) cycleTrackEngine(state, audio, state.activeTrack);
         }
 
-        // Polyphonic playing (+ optional quantized Live REC)
+        // Polyphonic key diffing:
+        //   1. Scan every held key and build `curNotes[128]`. Any note newly pressed emits `noteOn`.
+        //   2. Compare against `state.pressedNotes[128]`. Any note no longer held emits `noteOff`.
         bool curNotes[128] = {false};
         if (noMod) {
             for (int c = 0; c < 128; ++c) {
@@ -330,13 +418,13 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
                         audio.noteOn(state.activeTrack, static_cast<uint8_t>(midi), 0.85f);
                         state.dirty = true;
 
-                        // Quantized Live Recording into active track at current step
+                        // Quantized Live Recording into active track at current sequencer step
                         if (state.liveRec && state.playing) {
                             uint8_t stp = audio.telemetry().currentStep;
                             if (state.activeTrack < NUM_MELODIC_TRACKS) {
                                 MelodicStep ms = {
                                     static_cast<uint8_t>(midi),
-                                    2,
+                                    2, // Default 50% gate length
                                     ks.shift ? STEP_ACCENT : STEP_NONE
                                 };
                                 state.pattern.melodic[state.activeTrack][stp] = ms;
@@ -352,6 +440,7 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
                 }
             }
         }
+        // Release any keys that were held on the previous poll but are now up
         for (int n = 0; n < 128; ++n) {
             if (state.pressedNotes[n] && !curNotes[n]) {
                 state.pressedNotes[n] = 0;
@@ -360,7 +449,11 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
             }
         }
     } else if (state.view == VIEW_SEQ) {
-        // Cursor move (plain , / ; . OR Fn+Arrows)
+        // ---------------------------------------------------------------------
+        // VIEW_SEQ: 3-track x 16-step melodic sequencer editor
+        // ---------------------------------------------------------------------
+
+        // Cursor navigation: supports both one-handed plain `, / ; .` AND `Fn + Arrows`
         if (leftEdge || (noMod && charJustPressed(','))) {
             state.seqStep = (state.seqStep + NUM_STEPS - 1) % NUM_STEPS;
             state.dirty = true;
@@ -380,8 +473,10 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
             state.dirty = true;
         }
 
+        // Reference (`&`) directly to the step cell under the cursor so edits mutate it in place
         MelodicStep& cur = state.pattern.melodic[state.seqTrack][state.seqStep];
 
+        // Enter toggles step on/off (re-inserts `lastEntryNote` when toggling back on)
         if (enterEdge) {
             if (cur.note > 0) {
                 cur.note = 0;
@@ -394,6 +489,7 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
             state.dirty = true;
         }
 
+        // Backspace clears the single cell under the cursor to a rest
         if (bsEdge) {
             cur.note = 0;
             cur.flags = STEP_NONE;
@@ -401,6 +497,7 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
             state.dirty = true;
         }
 
+        // Fn+Backspace (Del) wipes all 16 steps of the selected melodic track
         if (delEdge) {
             for (int i = 0; i < NUM_STEPS; ++i) {
                 state.pattern.melodic[state.seqTrack][i] = {0, 2, STEP_NONE};
@@ -411,7 +508,7 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
         }
 
         if (noMod) {
-            // Transpose step note (-/+ semitone, Shift for octave)
+            // [ / ] transpose note under cursor (-/+ 1 semitone; hold Shift for +/- 1 octave)
             if (charJustPressed('[') && cur.note > 1) {
                 int stepAmt = ks.shift ? 12 : 1;
                 int nn = static_cast<int>(cur.note) - stepAmt;
@@ -431,7 +528,7 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
                 state.dirty = true;
             }
 
-            // Step modifiers: a=Accent, l=Slide, k=Gate
+            // Step modifiers: a=Accent (XOR bit 0), l=Slide (XOR bit 1), k=Gate (cycles 1->2->3->4->1)
             if (charJustPressed('a') && cur.note > 0) {
                 cur.flags ^= STEP_ACCENT;
                 audio.setMelodicStep(state.seqTrack, state.seqStep, cur);
@@ -449,7 +546,7 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
                 showToast(state, msg, 600);
             }
 
-            // Step-entry via piano keyboard -> writes note, auditions, and advances cursor!
+            // Step-entry via piano keyboard -> writes note, auditions it, and auto-advances cursor!
             for (int c = 0; c < 128; ++c) {
                 if (!charJustPressed(static_cast<char>(c))) continue;
                 int midi = mapMelodicKeyToMidi(static_cast<char>(c), state.octave);
@@ -466,6 +563,9 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
             }
         }
     } else if (state.view == VIEW_DRUM) {
+        // ---------------------------------------------------------------------
+        // VIEW_DRUM: 8-lane x 16-step TR-808 drum matrix editor
+        // ---------------------------------------------------------------------
         if (leftEdge || (noMod && charJustPressed(','))) {
             state.drumStep = (state.drumStep + NUM_STEPS - 1) % NUM_STEPS;
             state.dirty = true;
@@ -483,20 +583,23 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
             state.dirty = true;
         }
 
+        // Single-bit mask selecting the active drum lane inside `drumMask[step]` / `drumAccent[step]`
         uint8_t bit = static_cast<uint8_t>(1U << state.drumLane);
 
+        // Enter or Z toggles a drum hit at (drumLane, drumStep) via bitwise XOR (`^=`)
         if (enterEdge || (noMod && charJustPressed('z'))) {
             state.pattern.drumMask[state.drumStep] ^= bit;
             bool nowOn = (state.pattern.drumMask[state.drumStep] & bit) != 0;
             if (!nowOn) {
-                state.pattern.drumAccent[state.drumStep] &= ~bit;
+                state.pattern.drumAccent[state.drumStep] &= ~bit; // Clear accent if hit removed
             } else {
-                audio.noteOn(3, DRUM_LANE_NOTES[state.drumLane], 0.85f);
+                audio.noteOn(3, DRUM_LANE_NOTES[state.drumLane], 0.85f); // Audition hit
             }
             audio.setDrumStep(state.drumStep, state.pattern.drumMask[state.drumStep], state.pattern.drumAccent[state.drumStep]);
             state.dirty = true;
         }
 
+        // 'a' ensures the hit is enabled and toggles its accent flag
         if (noMod && charJustPressed('a')) {
             state.pattern.drumMask[state.drumStep] |= bit;
             state.pattern.drumAccent[state.drumStep] ^= bit;
@@ -505,6 +608,7 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
             showToast(state, acc ? "DRUM ACCENT ON" : "DRUM ACCENT OFF", 600);
         }
 
+        // Backspace clears this single drum cell
         if (bsEdge) {
             state.pattern.drumMask[state.drumStep] &= ~bit;
             state.pattern.drumAccent[state.drumStep] &= ~bit;
@@ -512,6 +616,7 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
             state.dirty = true;
         }
 
+        // Del clears the entire active drum lane across all 16 steps
         if (delEdge) {
             for (int s = 0; s < NUM_STEPS; ++s) {
                 state.pattern.drumMask[s] &= ~bit;
@@ -522,7 +627,7 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
             showToast(state, msg);
         }
 
-        // Number keys 1..8 select + audition drum lanes directly
+        // Number keys 1..8 jump directly to a drum lane and audition its 808 sound
         if (noMod) {
             for (int l = 0; l < NUM_DRUM_LANES; ++l) {
                 if (charJustPressed(static_cast<char>('1' + l))) {
@@ -533,6 +638,9 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
             }
         }
     } else if (state.view == VIEW_SYNTH) {
+        // ---------------------------------------------------------------------
+        // VIEW_SYNTH: Synth engine & preset browser + Swing & Output Mode
+        // ---------------------------------------------------------------------
         if (upEdge || (noMod && charJustPressed(';'))) {
             state.activeTrack = (state.activeTrack + NUM_MELODIC_TRACKS - 1) % NUM_MELODIC_TRACKS;
             state.dirty = true;
@@ -561,11 +669,15 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
                 char msg[20]; snprintf(msg, sizeof(msg), "SWING %u%%", state.swingPct);
                 showToast(state, msg);
             }
+            // 'o' cycles output routing: Mono -> Stereo -> PO-SYNC
             if (charJustPressed('o')) {
                 cycleOutputMode(state, audio);
             }
         }
     } else if (state.view == VIEW_MIX) {
+        // ---------------------------------------------------------------------
+        // VIEW_MIX: 4-channel mixer (volume faders, mute, solo, swing, output mode)
+        // ---------------------------------------------------------------------
         if (leftEdge || (noMod && charJustPressed(','))) {
             state.mixTrack = (state.mixTrack + NUM_TRACKS - 1) % NUM_TRACKS;
             state.dirty = true;
@@ -589,6 +701,7 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
             showToast(state, msg);
         }
         if (noMod) {
+            // 1..4 toggle mute on tracks T1..T4 directly
             for (int t = 0; t < NUM_TRACKS; ++t) {
                 if (charJustPressed(static_cast<char>('1' + t))) {
                     state.tracks[t].muted = !state.tracks[t].muted;
@@ -598,7 +711,9 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
                 }
             }
             if (charJustPressed('s')) {
-                // Solo toggle on selected mix track
+                // Solo toggle on selected mix track:
+                // If all other tracks are already muted, unmute everything (Solo Off);
+                // otherwise mute every track except `mixTrack` (Solo On).
                 bool othersMuted = true;
                 for (int t = 0; t < NUM_TRACKS; ++t) {
                     if (t != state.mixTrack && !state.tracks[t].muted) othersMuted = false;
@@ -628,11 +743,19 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
         }
     }
 
+    // Save current ASCII key bitmap for the next tick's rising-edge comparison
     memcpy(_prevCharDown, curCharDown, sizeof(_prevCharDown));
 }
 
+/**
+ * @brief Advances `state.outputMode` cyclically (`OUT_MONO -> OUT_STEREO -> OUT_PO_SYNC -> OUT_MONO`),
+ *        notifies Core 0 `AudioEngine`, and displays a confirmation toast.
+ *
+ * Uses the classic enum-wrap idiom `static_cast<OutputMode>((mode + 1) % OUT_COUNT)` so adding
+ * future output modes to `OutputMode` before `OUT_COUNT` automatically includes them in the cycle.
+ */
 void InputManager::cycleOutputMode(DawState& state, AudioEngine& audio){
-    state.outputMode = static_cast<OutputMode>((state.outputMode + 1) % OUT_COUNT); // dirty but works
+    state.outputMode = static_cast<OutputMode>((state.outputMode + 1) % OUT_COUNT);
     audio.setOutputMode(state.outputMode);
     switch (state.outputMode){
         case OUT_MONO:

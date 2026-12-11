@@ -1,3 +1,27 @@
+/**
+ * @file main.cpp
+ * @brief POND DAW entry point (`setup()` and `loop()` on Core 1) and dual-core boot choreography.
+ *
+ * High-level architecture overview:
+ *   - **Global singletons** (file-scoped inside an anonymous `namespace {}` so they aren't exposed
+ *     to other `.cpp` files):
+ *       - `gDaw`   (`DawState`)     : Core 1 UI state + pattern mirror.
+ *       - `gAudio` (`AudioEngine`)  : Core 0 real-time AMY synth + 4-track sequencer + I2S DMA.
+ *       - `gInput` (`InputManager`) : Core 1 TCA8418 keyboard scanner & DAW command dispatcher.
+ *       - `gGui`   (`GuiManager`)   : Core 1 8-bit `M5Canvas` sprite renderer.
+ *
+ *   - **Boot order in `setup()`** (every step order matters on ESP32-S3):
+ *       1. `M5Cardputer.begin(cfg, false)` initializes Display, ES8311 audio codec, I2C, and G0 button,
+ *          while skipping the stock keyboard reader (`false`).
+ *       2. `initDefaultDawState(gDaw)` populates the 4 tracks and the pre-loaded Doctor Who-inspired demo.
+ *       3. `gGui.begin()` allocates the 32.4 KB 8-bit sprite while heap is contiguous.
+ *       4. `gInput.begin()` attaches our custom FIFO-draining `AdvTcaKeyboardReader`.
+ *       5. `gAudio.begin(gDaw)` configures I2S1 DMA (3x128 frames) and spawns the Core 0 `PondAudio` task,
+ *          which boots AMY, loads the 808 + 3 synth tracks, and plays the startup chime.
+ *       6. Core 1 waits up to 1.5 s until `bootStage >= 5` (first audio block rendered) before
+ *          drawing the main DAW interface.
+ */
+
 #include <M5Cardputer.h>
 #include <esp_system.h>
 #include <freertos/FreeRTOS.h>
@@ -10,11 +34,17 @@
 
 namespace {
 
+// Static DAW subsystems (note: `gGui._canvas` is default-constructed to avoid static init order bugs)
 pond::DawState gDaw;
 pond::AudioEngine gAudio;
 pond::InputManager gInput;
 pond::GuiManager gGui;
 
+/**
+ * @brief Converts ESP-IDF's hardware reset reason enum into a compact diagnostic tag for the boot screen.
+ *
+ * Extremely helpful when debugging on battery/standalone hardware without a serial monitor attached!
+ */
 const char* resetReasonStr(esp_reset_reason_t r) {
     switch (r) {
         case ESP_RST_POWERON:  return "POWERON";
@@ -31,17 +61,22 @@ const char* resetReasonStr(esp_reset_reason_t r) {
 
 } // namespace
 
+/**
+ * @brief Arduino Core 1 initialization routine (runs once at boot).
+ */
 void setup() {
     Serial.begin(115200);
 
     auto cfg = M5.config();
     cfg.internal_spk = true;
     cfg.serial_baudrate = 115200;
-    // Pass false for default keyboard so InputManager installs our FIFO-draining ADV reader cleanly
+    // Pass `false` for `enableKeyboard` so InputManager installs our FIFO-draining ADV reader cleanly
     M5Cardputer.begin(cfg, false);
 
+    // Load default 4 tracks (Juno Lead, Juno Bass, DX7 Keys, 808 Drums) + demo groove
     pond::initDefaultDawState(gDaw);
 
+    // Brief diagnostic splash screen (shows board ID = 25 on Cardputer ADV, reset reason, and free SRAM)
     M5Cardputer.Display.setRotation(1);
     M5Cardputer.Display.fillScreen(TFT_BLACK);
     M5Cardputer.Display.setTextColor(TFT_CYAN);
@@ -56,6 +91,7 @@ void setup() {
                                resetReasonStr(esp_reset_reason()),
                                static_cast<unsigned long>(ESP.getFreeHeap() / 1024U));
 
+    // Start GUI sprite first (32.4 KB contiguous SRAM), then keyboard driver, then Core 0 audio task
     bool guiOk = gGui.begin();
     gInput.begin();
     bool audioOk = gAudio.begin(gDaw);
@@ -63,7 +99,7 @@ void setup() {
                                guiOk ? "OK" : "FAIL",
                                audioOk ? "OK" : "FAIL");
 
-    // Wait briefly until Core 0 finishes AMY boot
+    // Wait briefly until Core 0 finishes AMY boot and renders its first audio block (bootStage == 5)
     uint32_t tStart = millis();
     while (millis() - tStart < 1500) {
         if (gAudio.telemetry().bootStage >= 5) {
@@ -73,18 +109,27 @@ void setup() {
         delay(15);
     }
 
+    // Trigger the very first full-screen GUI draw on the opening iteration of `loop()`
     gDaw.dirty = true;
 }
 
+/**
+ * @brief Arduino Core 1 main loop (~1 kHz keyboard polling + event-driven LCD refresh).
+ *
+ * Core 0 runs independently in `PondAudio` (`src/audio_engine.cpp`), handling 100% of AMY
+ * synthesis, sequencer timing, PO-SYNC clock generation, and I2S DMA playback.
+ */
 void loop() {
-    // Core 1: 1 kHz FIFO-draining TCA8418 Keyboard + dirty-flag LCD updates
-    // Core 0: 100% dedicated AMY 128-sample synth + 4-track sequencer + M5Speaker I2S DMA
+    // 1. Poll TCA8418 keyboard FIFO & hardware G0 button, enqueueing any AudioCmds to Core 0
     gInput.update(gDaw, gAudio);
 
+    // 2. Redraw & push 8-bit sprite to LCD only when UI state, playhead, or meters changed
     if (gGui.renderIfNeeded(gDaw, gAudio.telemetry())) {
-        // Re-poll keyboard right after SPI blit so display frames never delay note-ons
+        // Re-poll keyboard immediately after an SPI LCD push (~5-7 ms) so display blits never add
+        // jitter or delay to live note-ons or fast chords
         gInput.update(gDaw, gAudio);
     }
 
+    // Yield 1 FreeRTOS tick (~1 ms) to keep Core 1 IDLE watchdog happy -> ~1 kHz effective poll rate
     vTaskDelay(1);
 }

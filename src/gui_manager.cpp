@@ -1,3 +1,12 @@
+/**
+ * @file gui_manager.cpp
+ * @brief Core 1 off-screen 8-bit sprite rendering for all 5 POND views, top bar, bottom strip,
+ *        and context-sensitive help overlay.
+ *
+ * All drawing happens into `_canvas` (an in-RAM 240x135 8-bit buffer) first, and is then
+ * flushed to the ST7789V2 LCD in a single flicker-free SPI transfer (`pushSprite`).
+ */
+
 #include "gui_manager.h"
 #include "patch_names.h"
 
@@ -5,11 +14,19 @@
 
 namespace pond {
 
+/**
+ * @brief Initializes the LCD display, allocates the 8-bit off-screen sprite, and builds the palette.
+ *
+ * Notice the RGB channel values (0, 36, 73, 109, 146, 182, 255):
+ *   In 8-bit RGB332, Red/Green have 3 bits (8 levels: multiples of ~36.4) and Blue has 2 bits
+ *   (4 levels: 0, 85, 170, 255). Picking values that land directly on RGB332 quantization steps
+ *   gives crisp, predictable contrast with zero muddy dithering!
+ */
 bool GuiManager::begin() {
-    M5Cardputer.Display.setRotation(1);
+    M5Cardputer.Display.setRotation(1); // Landscape 240x135
     M5Cardputer.Display.setBrightness(200);
 
-    // 8-bit sprite uses 32.4 KB and pushes 2x faster over SPI
+    // 8-bit sprite uses 32.4 KB (vs 64.8 KB at 16-bit) and pushes 2x faster over SPI
     _canvas.setColorDepth(8);
     _spriteReady = (_canvas.createSprite(SCREEN_W, SCREEN_H) != nullptr);
 
@@ -41,14 +58,25 @@ uint16_t GuiManager::engineColor(EngineType engine) const {
 
 uint16_t GuiManager::trackColor(uint8_t track) const {
     switch (track) {
-        case 0: return _colCyan;
-        case 1: return _colAmber;
-        case 2: return _colViolet;
-        case 3: return _colCoral;
+        case 0: return _colCyan;   // T1 LEAD
+        case 1: return _colAmber;  // T2 BASS
+        case 2: return _colViolet; // T3 KEYS
+        case 3: return _colCoral;  // T4 808 DRUMS
         default: return _colCyan;
     }
 }
 
+/**
+ * @brief Event-driven dirty-flag frame scheduler.
+ *
+ * A full 240x135 SPI push takes ~5-7 ms on Core 1. Rather than redrawing blindly at 30 FPS
+ * (which would starve keyboard scanning), we only redraw when at least one trigger fires:
+ *   1. `state.dirty`  — user pressed a key, edited a step, changed view, or triggered a toast.
+ *   2. `stepChanged`  — sequencer advanced to a new 16th-note step (playhead moved).
+ *   3. `playChanged`  — transport started or stopped.
+ *   4. `toastChanged` — a toast banner just appeared or expired.
+ *   5. `animDue`      — VU meters or track LEDs are non-zero AND >= 80 ms (~12 FPS) elapsed.
+ */
 bool GuiManager::renderIfNeeded(DawState& state, const AudioTelemetry& telemetry) {
     if (!_spriteReady) return false;
 
@@ -69,12 +97,14 @@ bool GuiManager::renderIfNeeded(DawState& state, const AudioTelemetry& telemetry
         return false;
     }
 
+    // Snapshot dirty-tracking state before drawing
     state.dirty = false;
     _lastStep = telemetry.currentStep;
     _lastPlaying = telemetry.playing;
     _lastToastActive = toastActive;
     _lastAnimDrawMs = now;
 
+    // Clear sprite and compose the 3 screen zones
     _canvas.fillSprite(_colBg);
     _canvas.setTextSize(1);
     _canvas.setTextDatum(top_left);
@@ -95,15 +125,23 @@ bool GuiManager::renderIfNeeded(DawState& state, const AudioTelemetry& telemetry
     }
 
     drawBottomStrip(state, telemetry);
+
+    // Explicitly pass `&M5Cardputer.Display` (avoids static init order fiasco in `_canvas`)
     _canvas.pushSprite(&M5Cardputer.Display, 0, 0);
     return true;
 }
 
+/**
+ * @brief Draws the 18 px top status bar (`y = 0..17`).
+ *
+ * Left-to-right layout:
+ *   `[POND/REC*] [PL SQ DR SY MX] [Play/Stop] [BPM] [VU L/R] [DSP%] [M/S/P]`
+ */
 void GuiManager::drawTopBar(const DawState& state, const AudioTelemetry& telemetry) {
     _canvas.fillRect(0, 0, SCREEN_W, 17, _colCard);
     _canvas.drawFastHLine(0, 17, SCREEN_W, _colBorder);
 
-    // Brand / REC indicator pill
+    // Brand / Live REC armed indicator pill
     if (state.liveRec) {
         _canvas.fillRoundRect(2, 2, 34, 13, 3, _colCoral);
         _canvas.setTextColor(_colBg);
@@ -129,7 +167,7 @@ void GuiManager::drawTopBar(const DawState& state, const AudioTelemetry& telemet
         tabX += 19;
     }
 
-    // Transport glyph
+    // Transport glyph: Mint play triangle or Muted stop square
     int tx = 138;
     if (telemetry.playing) {
         _canvas.fillTriangle(tx, 4, tx, 12, tx + 6, 8, _colMint);
@@ -137,16 +175,16 @@ void GuiManager::drawTopBar(const DawState& state, const AudioTelemetry& telemet
         _canvas.fillRect(tx, 5, 6, 6, _colMuted);
     }
 
-    // BPM
+    // BPM readout
     char buf[16];
     snprintf(buf, sizeof(buf), "%3u", state.bpm);
     _canvas.setTextColor(telemetry.playing ? _colAmber : _colText);
     _canvas.drawString(buf, 147, 5);
 
-    // Compact VU bar
+    // Compact dual-channel VU bar (in PO-SYNC mode, top bar = L sync pulse, bottom bar = R mono audio)
     drawVuMini(169, 4, 34, 9, telemetry.peakL, telemetry.peakR);
 
-    // Core 0 Audio DSP load %
+    // Core 0 Audio DSP load % (`renderUs / blockUs * 100`, turns Coral above 75%)
     uint32_t loadPct = 0;
     if (telemetry.blockUs > 0) {
         loadPct = (telemetry.renderUs * 100U) / telemetry.blockUs;
@@ -156,7 +194,7 @@ void GuiManager::drawTopBar(const DawState& state, const AudioTelemetry& telemet
     _canvas.setTextColor(loadPct > 75 ? _colCoral : _colMuted);
     _canvas.drawString(buf, 208, 5);
 
-    // Mono / Stereo / PO-SYNC 1-char tag
+    // Mono ('M' Mint) / Stereo ('S' Cyan) / PO-SYNC ('P' Amber) 1-char badge via lookup tables
     const uint16_t modeColors[OUT_COUNT] = {_colMint, _colCyan, _colAmber};
     uint8_t idx = static_cast<uint8_t>(state.outputMode);
     _canvas.setTextColor(modeColors[idx]);
@@ -164,6 +202,11 @@ void GuiManager::drawTopBar(const DawState& state, const AudioTelemetry& telemet
     
 }
 
+/**
+ * @brief Draws a segmented dual-bar (Left top, Right bottom) VU meter inside `(x, y, w, h)`.
+ *
+ * Colors transition from Mint (0..58%) -> Amber (58..82%) -> Coral (>82% near clipping).
+ */
 void GuiManager::drawVuMini(int x, int y, int w, int h, float levelL, float levelR) {
     _canvas.fillRect(x, y, w, h, _colBg);
     _canvas.drawRect(x, y, w, h, _colBorder);
@@ -181,6 +224,12 @@ void GuiManager::drawVuMini(int x, int y, int w, int h, float levelL, float leve
     drawBar(y + 5, 3, levelR);
 }
 
+/**
+ * @brief Draws a 2-octave (+ top C) visual piano keyboard highlighting all currently held notes.
+ *
+ * White keys are drawn first, then black keys are overlaid on top at the gaps between white keys
+ * (`BLACK_AFTER[i] == -1` skips E-F and B-C where real pianos have no black key).
+ */
 void GuiManager::drawPianoKeys(int x, int y, int w, int h, const DawState& state) {
     static const uint8_t WHITE_OFFSETS[15] = {
         0, 2, 4, 5, 7, 9, 11,  12, 14, 16, 17, 19, 21, 23,  24
@@ -195,11 +244,13 @@ void GuiManager::drawPianoKeys(int x, int y, int w, int h, const DawState& state
     int blackH = (h * 58) / 100;
     int blackW = (keyW * 64) / 100;
 
+    // Pass 1: White keys (C, D, E, F, G, A, B across 2 octaves + high C)
     for (int i = 0; i < 15; ++i) {
         int midi = baseMidi + WHITE_OFFSETS[i];
         bool down = (midi >= 0 && midi < 128 && state.pressedNotes[midi]);
         int kx = startX + i * keyW;
         _canvas.fillRoundRect(kx, y, keyW - 1, h, 2, down ? _colCoral : _colWhiteKey);
+        // Label octave anchor C keys (C4, C5, C6...)
         if (i == 0 || i == 7 || i == 14) {
             char cLbl[4];
             snprintf(cLbl, sizeof(cLbl), "C%d", state.octave + (i / 7));
@@ -208,6 +259,7 @@ void GuiManager::drawPianoKeys(int x, int y, int w, int h, const DawState& state
         }
     }
 
+    // Pass 2: Black keys (sharps/flats) overlaid on top
     for (int i = 0; i < 14; ++i) {
         if (BLACK_AFTER[i] < 0) continue;
         int midi = baseMidi + BLACK_AFTER[i];
@@ -218,6 +270,9 @@ void GuiManager::drawPianoKeys(int x, int y, int w, int h, const DawState& state
     }
 }
 
+/**
+ * @brief Draws 8 MPC-style 808 drum pads (4x2 grid) with keycap hints (`Z..M`, `A`).
+ */
 void GuiManager::drawDrumPads(int x, int y, int w, int h, const DawState& state) {
     static const char* const PAD_KEYS[NUM_DRUM_LANES] = {"Z", "X", "C", "V", "B", "N", "M", "A"};
     int cols = 4, rows = 2, gap = 3;
@@ -240,11 +295,15 @@ void GuiManager::drawDrumPads(int x, int y, int w, int h, const DawState& state)
     }
 }
 
+/**
+ * @brief Draws `VIEW_PLAY`: Active Track/Patch card (left), Live REC + mini 16-step strip (right),
+ *        and playable Piano Keyboard or 808 Drum Pads (bottom).
+ */
 void GuiManager::drawPlayView(const DawState& state, const AudioTelemetry& telemetry) {
     const TrackConfig& tr = state.tracks[state.activeTrack];
     uint16_t tCol = trackColor(state.activeTrack);
 
-    // Left Card: Active Track, Engine, Patch, Octave, Note, Vol
+    // Left Card: Active Track, Engine, Patch, Octave, Last Note, Master Vol
     int cx = 3, cy = 20, cw = 136, ch = 50;
     _canvas.fillRoundRect(cx, cy, cw, ch, 4, _colCard);
     _canvas.drawRoundRect(cx, cy, cw, ch, 4, tCol);
@@ -285,7 +344,7 @@ void GuiManager::drawPlayView(const DawState& state, const AudioTelemetry& telem
     _canvas.setTextColor(_colText);
     _canvas.drawString(buf, vx + vw + 4, cy + 37);
 
-    // Right Card (reclaimed from scope): Groove Transport + Live REC + Mini 16-Step Strip
+    // Right Card: Live REC status, Swing readout, and Mini 16-Step activity preview
     int rx = 143, ry = 20, rw = 94, rh = 50;
     _canvas.fillRoundRect(rx, ry, rw, rh, 4, _colCard);
     _canvas.drawRoundRect(rx, ry, rw, rh, 4, state.liveRec ? _colCoral : _colBorder);
@@ -300,7 +359,7 @@ void GuiManager::drawPlayView(const DawState& state, const AudioTelemetry& telem
     _canvas.setTextColor(_colAmber);
     _canvas.drawString(buf, rx + 53, ry + 6);
 
-    // 16-step mini activity preview for active track (2 rows of 8)
+    // 16-step mini activity preview for active track (2 rows of 8 steps, grouped in 4s)
     for (int s = 0; s < NUM_STEPS; ++s) {
         int col = s % 8;
         int row = s / 8;
@@ -315,7 +374,7 @@ void GuiManager::drawPlayView(const DawState& state, const AudioTelemetry& telem
         _canvas.drawRect(px, py, 8, 9, isHead ? _colText : _colBorder);
     }
 
-    // Bottom Playable Surface
+    // Bottom Playable Surface: Drum pads for Track 4, Piano keyboard for Tracks 1..3
     if (state.activeTrack == 3) {
         drawDrumPads(3, 74, 234, 44, state);
     } else {
@@ -323,6 +382,12 @@ void GuiManager::drawPlayView(const DawState& state, const AudioTelemetry& telem
     }
 }
 
+/**
+ * @brief Draws `VIEW_SEQ`: Step inspector header + 3 melodic tracks x 16 steps + compact drum bar.
+ *
+ * Notice `(s / 4) * 3` adds a 3 px visual beat separator after every 4 steps (quarter-note groups).
+ * Accent is drawn as a white top-left dot; Slide is drawn as a white bottom underline.
+ */
 void GuiManager::drawSeqView(const DawState& state, const AudioTelemetry& telemetry) {
     // Top step inspector strip
     const MelodicStep& cur = state.pattern.melodic[state.seqTrack][state.seqStep];
@@ -364,12 +429,12 @@ void GuiManager::drawSeqView(const DawState& state, const AudioTelemetry& teleme
             bool isCursor = (t == state.seqTrack && s == state.seqStep);
             bool isHead = (telemetry.playing && telemetry.currentStep == s);
 
-            uint16_t bg = (s % 4 == 0) ? _colCard : _colBg;
+            uint16_t bg = (s % 4 == 0) ? _colCard : _colBg; // Subtle highlight on beats 1, 5, 9, 13
             if (on) bg = muted ? _colBorder : tCol;
 
             _canvas.fillRoundRect(px, ry, cellW - 1, cellH, 2, bg);
 
-            // Accent / Slide micro-markers
+            // Accent (top-left square) and Slide (bottom underline) micro-markers
             if (on && (ms.flags & STEP_ACCENT)) {
                 _canvas.fillRect(px + 2, ry + 2, 3, 3, _colText);
             }
@@ -377,7 +442,7 @@ void GuiManager::drawSeqView(const DawState& state, const AudioTelemetry& teleme
                 _canvas.drawFastHLine(px + 2, ry + cellH - 3, cellW - 5, _colText);
             }
 
-            // Show short note name inside active cell
+            // Show short 2-char note name ("C", "F#", ...) inside active cell
             if (on) {
                 char sn[4];
                 formatMidiShort(ms.note, sn, sizeof(sn));
@@ -385,7 +450,7 @@ void GuiManager::drawSeqView(const DawState& state, const AudioTelemetry& teleme
                 _canvas.drawString(sn, px + 1, ry + 7);
             }
 
-            // Playhead & Cursor outlines
+            // Playhead (Mint) & Edit Cursor (White + Amber double border) outlines
             if (isCursor) {
                 _canvas.drawRoundRect(px, ry, cellW - 1, cellH, 2, _colText);
                 _canvas.drawRect(px + 1, ry + 1, cellW - 3, cellH - 2, _colAmber);
@@ -397,7 +462,7 @@ void GuiManager::drawSeqView(const DawState& state, const AudioTelemetry& teleme
         }
     }
 
-    // Compact 808 Drum reference strip at bottom of SEQ view
+    // Compact 808 Drum reference strip at bottom of SEQ view (read-only overview)
     int dy = 109;
     _canvas.setTextColor(_colCoral);
     _canvas.drawString("DR", 6, dy + 1);
@@ -410,6 +475,12 @@ void GuiManager::drawSeqView(const DawState& state, const AudioTelemetry& teleme
     }
 }
 
+/**
+ * @brief Draws `VIEW_DRUM`: 8-lane x 16-step TR-808 drum matrix.
+ *
+ * Normal hits render in their lane's group color (Kick=Coral, Snare/Clap=Amber,
+ * Hats=Cyan, Tom/Cowbell/Maracas=Violet); Accented hits pop in bright white (`_colText`).
+ */
 void GuiManager::drawDrumView(const DawState& state, const AudioTelemetry& telemetry) {
     // Top inspector header
     char hdr[48];
@@ -441,6 +512,7 @@ void GuiManager::drawDrumView(const DawState& state, const AudioTelemetry& telem
         uint8_t lBit = static_cast<uint8_t>(1U << l);
         bool selLane = (l == state.drumLane);
 
+        // Color-code drum families: BD=Coral, SD/CP=Amber, CH/OH=Cyan, LT/CB/MA=Violet
         uint16_t lCol = (l == 0) ? _colCoral
                       : (l <= 2) ? _colAmber
                       : (l <= 4) ? _colCyan
@@ -477,8 +549,14 @@ void GuiManager::drawDrumView(const DawState& state, const AudioTelemetry& telem
     }
 }
 
+/**
+ * @brief Draws `VIEW_SYNTH`: 3 melodic track engine/patch cards + bottom system telemetry bar.
+ *
+ * Bottom strip shows Swing %, Output Mode (`MONO`/`STER`/`SYNC`), Core 0 DSP render time vs.
+ * block budget (`renderUs / blockUs`), and free internal SRAM in KB.
+ */
 void GuiManager::drawSynthView(const DawState& state, const AudioTelemetry& telemetry) {
-    // 3 Melodic Track Patch Selectors
+    // 3 Melodic Track Patch Selectors (T1 LEAD, T2 BASS, T3 KEYS)
     for (int t = 0; t < NUM_MELODIC_TRACKS; ++t) {
         int ry = 21 + t * 26;
         bool sel = (state.activeTrack == t);
@@ -516,6 +594,9 @@ void GuiManager::drawSynthView(const DawState& state, const AudioTelemetry& tele
     _canvas.drawString(sys, 8, 105);
 }
 
+/**
+ * @brief Draws `VIEW_MIX`: 4 vertical channel strips with volume fader, live activity bar, and mute badge.
+ */
 void GuiManager::drawMixView(const DawState& state, const AudioTelemetry& telemetry) {
     int stripW = 55, gap = 4, startX = 4;
 
@@ -532,7 +613,7 @@ void GuiManager::drawMixView(const DawState& state, const AudioTelemetry& teleme
         _canvas.setTextColor(muted ? _colMuted : col);
         _canvas.drawString(TRACK_FULL_NAMES[t], sx + 5, sy + 5);
 
-        // Vertical Fader
+        // Vertical Volume Fader (grows upward from bottom of fader slot)
         int fx = sx + 12, fy = sy + 18, fh = 55;
         _canvas.fillRoundRect(fx, fy, 11, fh, 2, _colBg);
         int fillH = static_cast<int>(state.tracks[t].volume * (fh - 2));
@@ -540,7 +621,7 @@ void GuiManager::drawMixView(const DawState& state, const AudioTelemetry& teleme
             _canvas.fillRoundRect(fx + 1, fy + fh - 1 - fillH, 9, fillH, 1, muted ? _colBorder : col);
         }
 
-        // Live activity bar
+        // Live per-track trigger pulse activity bar
         int mx = sx + 30;
         _canvas.fillRoundRect(mx, fy, 8, fh, 2, _colBg);
         int mH = (telemetry.trackPulse[t] * (fh - 2)) / 255;
@@ -548,7 +629,7 @@ void GuiManager::drawMixView(const DawState& state, const AudioTelemetry& teleme
             _canvas.fillRoundRect(mx + 1, fy + fh - 1 - mH, 6, mH, 1, _colMint);
         }
 
-        // Mute badge
+        // Mute / volume % badge at bottom of strip
         _canvas.fillRoundRect(sx + 6, sy + sh - 18, stripW - 12, 13, 2, muted ? _colCoral : _colBg);
         _canvas.setTextColor(muted ? _colBg : _colText);
         char mLbl[10];
@@ -558,6 +639,9 @@ void GuiManager::drawMixView(const DawState& state, const AudioTelemetry& teleme
     }
 }
 
+/**
+ * @brief Draws the context-sensitive hotkey cheat-sheet overlay (toggled with backtick `` ` ``).
+ */
 void GuiManager::drawHelpOverlay(const DawState& state) {
     _canvas.fillRoundRect(4, 20, 232, 99, 4, _colCard);
     _canvas.drawRoundRect(4, 20, 232, 99, 4, _colCyan);
@@ -611,10 +695,18 @@ void GuiManager::drawHelpOverlay(const DawState& state) {
     _canvas.drawString("-/=:Vol Fn+-/=:BPM ESC:Panic", 10, 103);
 }
 
+/**
+ * @brief Draws the 15 px bottom strip (`y = 120..134`).
+ *
+ * Normally shows a persistent 4-track status bar with live trigger dots and mute strikethroughs
+ * (inspired by MiniAcid). Whenever a toast is active (`state.toastUntilMs > millis()`), the
+ * full strip temporarily flips to a high-contrast Cyan notification banner.
+ */
 void GuiManager::drawBottomStrip(const DawState& state, const AudioTelemetry& telemetry) {
     _canvas.fillRect(0, 121, SCREEN_W, 14, _colCard);
     _canvas.drawFastHLine(0, 120, SCREEN_W, _colBorder);
 
+    // High-contrast temporary toast banner (overrides track strip until toastUntilMs expires)
     if (state.toastUntilMs > millis() && state.toastText[0] != '\0') {
         _canvas.fillRect(0, 121, SCREEN_W, 14, _colCyan);
         _canvas.setTextColor(_colBg);
@@ -624,7 +716,7 @@ void GuiManager::drawBottomStrip(const DawState& state, const AudioTelemetry& te
         return;
     }
 
-    // MiniAcid-style persistent track mute / activity strip
+    // Persistent 4-track mute & trigger activity strip
     int x = 3;
     for (int t = 0; t < NUM_TRACKS; ++t) {
         bool muted = state.tracks[t].muted;
@@ -640,12 +732,12 @@ void GuiManager::drawBottomStrip(const DawState& state, const AudioTelemetry& te
         _canvas.setTextColor(muted ? _colBorder : (active ? _colText : _colMuted));
         _canvas.drawString(lbl, x + 10, 124);
         if (muted) {
-            _canvas.drawFastHLine(x + 9, 128, 28, _colCoral);
+            _canvas.drawFastHLine(x + 9, 128, 28, _colCoral); // Red strikethrough on muted tracks
         }
         x += 47;
     }
 
-    // Help hint on right
+    // Help hint on right edge
     _canvas.setTextColor(_colAmber);
     _canvas.drawString("`:HLP", 196, 124);
 }

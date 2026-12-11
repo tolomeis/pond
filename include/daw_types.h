@@ -1,29 +1,50 @@
 #pragma once
 
+/**
+ * @file daw_types.h
+ * @brief Core data model, cross-core command protocol, and starter groove for POND DAW.
+ *
+ * Dual-Core Ownership Model (ESP32-S3):
+ * - Core 1 (UI / Input): Owns `DawState`, reads `AudioTelemetry`, and sends `AudioCmd`
+ *   messages into a lock-free FreeRTOS queue.
+ * - Core 0 (Dedicated Audio): Owns AMY synth state and its own private copy of `Pattern`
+ *   and `TrackConfig` (updated solely via `AudioCmd`), and publishes live metrics back
+ *   through `AudioTelemetry`.
+ *
+ * Because the two cores never write to the same mutable structs simultaneously, we get
+ * zero audio mutex contention and zero dropouts even during heavy SPI screen draws.
+ */
+
 #include <stdint.h>
 #include <stddef.h>
 
 namespace pond {
 
+// Display & sequencer dimensions
 static constexpr int SCREEN_W = 240;
 static constexpr int SCREEN_H = 135;
-static constexpr int NUM_TRACKS = 4;
-static constexpr int NUM_MELODIC_TRACKS = 3;
-static constexpr int NUM_DRUM_LANES = 8;
-static constexpr int NUM_STEPS = 16;
+static constexpr int NUM_TRACKS = 4;          // T1 LEAD, T2 BASS, T3 KEYS, T4 808
+static constexpr int NUM_MELODIC_TRACKS = 3;  // Tracks 0..2 are pitched synths
+static constexpr int NUM_DRUM_LANES = 8;      // Track 3 has 8 simultaneous drum lanes
+static constexpr int NUM_STEPS = 16;          // 16th-note steps per bar
 
-// Drum lane MIDI notes for AMY built-in GM 808 drum kit (patch 258 on synth 10)
+/**
+ * @brief GM MIDI note numbers for each of the 8 drum lanes in AMY's built-in
+ *        808 drum kit (patch 258 loaded on AMY synth channel 10).
+ */
 static constexpr uint8_t DRUM_LANE_NOTES[NUM_DRUM_LANES] = {
-    35, // 0: BD (Kick)
-    38, // 1: SD (Snare)
-    39, // 2: CP (Clap)
-    42, // 3: CH (Closed Hat)
-    46, // 4: OH (Open Hat)
+    35, // 0: BD (Bass Drum / Kick)
+    38, // 1: SD (Snare Drum)
+    39, // 2: CP (Hand Clap)
+    42, // 3: CH (Closed Hi-Hat)
+    46, // 4: OH (Open Hi-Hat)
     45, // 5: LT (Low Tom)
     56, // 6: CB (Cowbell)
     70  // 7: MA (Maraca)
 };
 
+// `static const char* const` stores BOTH the string text and pointer array in Flash (.rodata),
+// using 0 bytes of ESP32 SRAM.
 static const char* const DRUM_LANE_SHORT[NUM_DRUM_LANES] = {
     "BD", "SD", "CP", "CH", "OH", "LT", "CB", "MA"
 };
@@ -36,55 +57,75 @@ static const char* const TRACK_FULL_NAMES[NUM_TRACKS] = {
     "T1 LEAD", "T2 BASS", "T3 KEYS", "T4 808"
 };
 
+/** @brief Active top-level UI page (cycled with Tab). */
 enum ViewMode : uint8_t {
-    VIEW_PLAY = 0,
-    VIEW_SEQ,
-    VIEW_DRUM,
-    VIEW_SYNTH,
-    VIEW_MIX,
+    VIEW_PLAY = 0,  // Live keyboard / drum pad jamming + Live REC
+    VIEW_SEQ,       // 3-track melodic 16-step sequencer
+    VIEW_DRUM,      // 8-lane x 16-step TR-808 drum matrix
+    VIEW_SYNTH,     // Per-track engine/patch selector + audio settings
+    VIEW_MIX,       // 4-channel vertical mixer (Volume, Mute, Solo)
     VIEW_COUNT
 };
 
-enum OutputMode: uint8_t {
+/**
+ * @brief Audio output routing mode (cycled with `o` in SYNTH or MIX).
+ *
+ * - OUT_MONO:    Downmixes AMY stereo -> mono (fastest DMA, ideal for Cardputer speaker).
+ * - OUT_STEREO:  Full L/R stereo output (for 3.5mm headphones).
+ * - OUT_PO_SYNC: Teenage Engineering Pocket Operator / Korg Volca sync over 3.5mm TRS
+ *                (Left = 2 PPQN 2.5ms click pulse, Right = mono-summed audio).
+ */
+enum OutputMode : uint8_t {
     OUT_MONO = 0,
     OUT_STEREO,
-    OUT_PO_SYNC, // Pocket-operator sync output
+    OUT_PO_SYNC,
     OUT_COUNT
 };
 
+/** @brief Available AMY synthesis engines assignable to tracks. */
 enum EngineType : uint8_t {
-    ENGINE_JUNO = 0,
-    ENGINE_DX7,
-    ENGINE_PIANO,
-    ENGINE_DRUMS,
+    ENGINE_JUNO = 0,  // Authentic Roland Juno-6 emulation (AMY patches 0..127)
+    ENGINE_DX7,       // 6-operator Yamaha DX7 FM synth (AMY patches 128..255)
+    ENGINE_PIANO,     // Curated Piano bank (fast DX7/Juno pianos + 2v partial Grand)
+    ENGINE_DRUMS,     // Built-in TR-808 GM drum kit (AMY patch 258 on synth 10)
     ENGINE_COUNT
 };
 
+/** @brief Bitmask flags for a single melodic sequencer step. */
 enum StepFlags : uint8_t {
     STEP_NONE   = 0x00,
-    STEP_ACCENT = 0x01,
-    STEP_SLIDE  = 0x02
+    STEP_ACCENT = 0x01,  // Boosts note velocity for punchier emphasis
+    STEP_SLIDE  = 0x02   // Overlaps note-off after next note-on (legato/slide feel)
 };
 
+/** @brief One 16th-note cell in a melodic track (T1..T3). */
 struct MelodicStep {
-    uint8_t note = 0;   // 0 = rest, 1..127 = MIDI note
-    uint8_t gate = 2;   // 1..4 (25%, 50%, 75%, 100% step duration)
-    uint8_t flags = 0;  // StepFlags bitmask
+    uint8_t note = 0;   // 0 = rest (silent), 1..127 = MIDI pitch (60 = Middle C4)
+    uint8_t gate = 2;   // Step hold length: 1=25%, 2=50%, 3=75%, 4=100% of step time
+    uint8_t flags = 0;  // Combination of StepFlags (STEP_ACCENT | STEP_SLIDE)
 };
 
+/**
+ * @brief Complete 16-step pattern across all 4 tracks.
+ *
+ * Drum steps are stored compactly as 8-bit bitmasks (1 bit per drum lane `0..7`),
+ * so all 8 simultaneous drum lanes for a step fit in a single byte.
+ */
 struct Pattern {
     MelodicStep melodic[NUM_MELODIC_TRACKS][NUM_STEPS];
-    uint8_t drumMask[NUM_STEPS] = {0};
-    uint8_t drumAccent[NUM_STEPS] = {0};
+    uint8_t drumMask[NUM_STEPS] = {0};    // Bit `l` set => drum lane `l` hits on this step
+    uint8_t drumAccent[NUM_STEPS] = {0};  // Bit `l` set => drum lane `l` is accented
 };
 
+/** @brief Per-track sound and mix configuration. */
 struct TrackConfig {
     EngineType engine = ENGINE_JUNO;
-    uint8_t patchIdx = 0;
-    float volume = 0.85f;
-    bool muted = false;
+    uint8_t patchIdx = 0;  // 0..127 (Juno/DX7), 0..3 (Piano), 0 (Drums)
+    float volume = 0.85f;  // 0.0..1.0 track gain multiplier
+    bool muted = false;    // True silences both sequenced and live notes on this track
 };
 
+/** @brief Cross-core command opcodes sent from Core 1 (UI) to Core 0 (Audio). */
 enum AudioCmdType : uint8_t {
     CMD_NOTE_ON = 0,
     CMD_NOTE_OFF,
@@ -103,60 +144,77 @@ enum AudioCmdType : uint8_t {
     CMD_SET_TRACK_VOL
 };
 
+/**
+ * @brief Fixed-size, trivially-copyable message passed over FreeRTOS `xQueueSend`.
+ *
+ * Keeping this struct small and pointer-free lets Core 1 fire commands safely without
+ * dynamic memory allocation or locking. Some commands pack two uint8_t values into
+ * the 16-bit `paramB` field `(hi << 8) | lo` to keep the struct compact.
+ */
 struct AudioCmd {
     AudioCmdType type;
-    uint8_t synth;      // track index (0..3) or flags
-    uint8_t note;       // MIDI note 0..127 or gate
-    uint8_t paramA;     // track / step / bool
-    uint16_t paramB;    // packed payload / bpm / swing
-    float value;        // velocity / volume
+    uint8_t synth;      // Secondary byte: e.g. StepFlags for melodic steps
+    uint8_t note;       // MIDI note (0..127) or step gate (1..4)
+    uint8_t paramA;     // Primary index: track (0..3), step (0..15), or OutputMode
+    uint16_t paramB;    // Packed 16-bit payload: (engine<<8)|patch, (step<<8)|note, bpm, swing
+    float value;        // Continuous float parameter: velocity or volume (0.0..1.0)
 };
 
-// Lock-free telemetry snapshot written by Core 0 and read by Core 1
+/**
+ * @brief Lock-free live telemetry published by Core 0 and polled by Core 1's GUI.
+ *
+ * Marked `volatile` so the compiler always re-reads fresh values written by the other
+ * CPU core rather than caching them in a register across loop iterations.
+ */
 struct AudioTelemetry {
-    volatile float peakL;
-    volatile float peakR;
-    volatile uint32_t renderUs;
-    volatile uint32_t blockUs;
-    volatile uint8_t currentStep;
-    volatile bool playing;
-    volatile uint8_t trackPulse[NUM_TRACKS];
-    volatile uint32_t freeHeapBytes;
-    volatile uint8_t bootStage;
+    volatile float peakL;                  // Left VU peak (0.0..1.0), decays smoothly
+    volatile float peakR;                  // Right VU peak (0.0..1.0), decays smoothly
+    volatile uint32_t renderUs;            // Peak-held AMY block render duration (microseconds)
+    volatile uint32_t blockUs;             // Real-time budget per audio block (~2902 us at 128s)
+    volatile uint8_t currentStep;          // Active sequencer playhead (0..15)
+    volatile bool playing;                 // True while Core 0 sequencer transport is running
+    volatile uint8_t trackPulse[NUM_TRACKS]; // Per-track activity LED brightness (0..255)
+    volatile uint32_t freeHeapBytes;       // Snapshot of remaining internal SRAM after AMY boot
+    volatile uint8_t bootStage;            // Core 0 startup milestone (0..5)
 };
 
-// DAW UI & Sequencer state owned by Core 1
+/** @brief Full UI, cursor, and editing state owned exclusively by Core 1. */
 struct DawState {
     ViewMode view = VIEW_PLAY;
-    uint8_t activeTrack = 0;      // 0:LEAD, 1:BASS, 2:KEYS, 3:808
-    int8_t octave = 4;            // C4 base (1..6)
-    uint16_t bpm = 120;           // 40..240
-    uint8_t swingPct = 50;        // 50..75 (50 = straight)
-    float masterVol = 0.80f;      // 0.0..1.0
-    OutputMode outputMode = OUT_MONO; // Default mono mode
-    bool playing = false;
-    bool liveRec = false;         // Armed live recording into active track
-    bool showHelp = false;        // Context-aware help overlay (` key)
+    uint8_t activeTrack = 0;            // 0:LEAD, 1:BASS, 2:KEYS, 3:808
+    int8_t octave = 4;                  // Keyboard base octave (1..6; 4 => C4 = MIDI 60)
+    uint16_t bpm = 120;                 // Tempo in beats per minute (40..240)
+    uint8_t swingPct = 50;              // Even/odd 16th-note swing ratio (50=straight..75=heavy)
+    float masterVol = 0.80f;            // Hardware speaker master volume (0.0..1.0)
+    OutputMode outputMode = OUT_MONO;   // Default mono for lowest latency on built-in speaker
+    bool playing = false;               // Mirrors transport state for UI controls
+    bool liveRec = false;               // Armed quantized live recording in PLAY view
+    bool showHelp = false;              // True when the context-aware (` key) Help overlay is open
 
-    // Sequencer & mixer cursors
-    uint8_t seqTrack = 0;         // 0..2 in SEQ view
-    uint8_t seqStep = 0;          // 0..15 in SEQ view
-    uint8_t drumLane = 0;         // 0..7 in DRUM view
-    uint8_t drumStep = 0;         // 0..15 in DRUM view
-    uint8_t mixTrack = 0;         // 0..3 in MIX view
-    uint8_t lastEntryNote = 60;   // Default toggle note for SEQ Enter
+    // Per-view cursor positions
+    uint8_t seqTrack = 0;               // Selected melodic row (0..2) in SEQ view
+    uint8_t seqStep = 0;                // Selected step column (0..15) in SEQ view
+    uint8_t drumLane = 0;               // Selected drum row (0..7) in DRUM view
+    uint8_t drumStep = 0;               // Selected step column (0..15) in DRUM view
+    uint8_t mixTrack = 0;               // Selected channel strip (0..3) in MIX view
+    uint8_t lastEntryNote = 60;         // Last note entered in SEQ (reused by Enter toggle)
 
     TrackConfig tracks[NUM_TRACKS];
     Pattern pattern;
 
-    uint8_t pressedNotes[128] = {0};
-    int8_t lastNote = -1;
-    char toastText[32] = {0};
-    uint32_t toastUntilMs = 0;
-    bool dirty = true;
+    uint8_t pressedNotes[128] = {0};    // 1 while a MIDI note is physically held on keyboard
+    int8_t lastNote = -1;               // Most recently triggered MIDI note (-1 = none yet)
+    char toastText[32] = {0};           // Temporary status banner message in bottom strip
+    uint32_t toastUntilMs = 0;          // `millis()` timestamp when toast banner expires
+    bool dirty = true;                  // Dirty flag: tells GuiManager a screen redraw is needed
 };
 
-// Populate starter tracks and the "Time Vortex" Radiophonic demo groove (Doctor Who homage)
+/**
+ * @brief Initializes default tracks and loads the "Time Vortex" Radiophonic starter groove.
+ *
+ * Composed in E minor at 130 BPM with 64% galloping triplet swing as a homage to
+ * Amy Pond (Doctor Who) and Delia Derbyshire's BBC Radiophonic Workshop sound.
+ */
 inline void initDefaultDawState(DawState& s) {
     s.bpm = 130;
     s.swingPct = 64; // Galloping Radiophonic triplet pulse
@@ -166,7 +224,7 @@ inline void initDefaultDawState(DawState& s) {
     s.tracks[2] = {ENGINE_JUNO,  16, 0.68f, false}; // T3 KEYS: Juno Clock Chimes (time-vortex shimmer)
     s.tracks[3] = {ENGINE_DRUMS, 0,  0.88f, false}; // T4 808:  TR-808 Drum Kit
 
-    // Clear pattern first
+    // Start from a clean slate
     for (int t = 0; t < NUM_MELODIC_TRACKS; ++t) {
         for (int i = 0; i < NUM_STEPS; ++i) {
             s.pattern.melodic[t][i] = {0, 2, STEP_NONE};

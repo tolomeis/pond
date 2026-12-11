@@ -1,5 +1,13 @@
 #pragma once
 
+/**
+ * @file patch_names.h
+ * @brief Flash-resident lookup tables and formatting helpers for AMY presets & MIDI notes.
+ *
+ * All string arrays use `static const char* const` so both the strings and the pointer
+ * tables stay in Flash (`.rodata`) without consuming ESP32-S3 SRAM.
+ */
+
 #include "daw_types.h"
 #include <stdio.h>
 
@@ -17,7 +25,7 @@ static const char* const VIEW_SHORT_TABS[VIEW_COUNT] = {
     "PL", "SQ", "DR", "SY", "MX"
 };
 
-// Authentic AMY Juno-6 patch names (0..39)
+// Authentic AMY Juno-6 patch names (AMY patch numbers 0..39; 40..127 fall back to numbered label)
 static const char* const JUNO_PRESET_NAMES[] = {
     "Brass Set 1", "Brass Swell", "Trumpet",     "Flutes",
     "Mov Strings", "Brass+Str",   "Choir",       "Piano I",
@@ -31,6 +39,7 @@ static const char* const JUNO_PRESET_NAMES[] = {
     "Synth Bass 2","Funky III",   "Thud Wah",    "Going Up"
 };
 
+// Authentic AMY DX7 FM patch names (AMY patch numbers 128..159; 160..255 fall back to numbered label)
 static const char* const DX7_PRESET_NAMES[] = {
     "Brass 1",     "Brass 2",     "Brass 3",     "Strings 1",
     "Strings 2",   "Strings 3",   "Orchestra",   "Piano 1",
@@ -42,6 +51,13 @@ static const char* const DX7_PRESET_NAMES[] = {
     "Refs Whistle","Voice 1",     "Train",       "Take Off"
 };
 
+/**
+ * @brief Formats a human-readable preset label (e.g. "J33 Lead I" or "D11 E.Piano 1").
+ * @param engine   Active EngineType on the track.
+ * @param patchIdx 0-based patch index within that engine.
+ * @param out      Destination character buffer.
+ * @param outLen   Size of `out` in bytes (always null-terminated).
+ */
 static inline void formatPatchLabel(EngineType engine, uint8_t patchIdx, char* out, size_t outLen) {
     switch (engine) {
         case ENGINE_JUNO: {
@@ -81,6 +97,10 @@ static inline void formatPatchLabel(EngineType engine, uint8_t patchIdx, char* o
     }
 }
 
+/**
+ * @brief Formats a MIDI note number as standard pitch notation (e.g. 60 -> "C4", 61 -> "C#4").
+ *        Values <= 0 (rest) or > 127 format as "---".
+ */
 static inline void formatMidiNote(int note, char* out, size_t outLen) {
     static const char* const NAMES[12] = {
         "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"
@@ -89,10 +109,14 @@ static inline void formatMidiNote(int note, char* out, size_t outLen) {
         snprintf(out, outLen, "---");
         return;
     }
-    int oct = (note / 12) - 1;
+    int oct = (note / 12) - 1; // MIDI octave convention: note 12 = C0, note 60 = C4
     snprintf(out, outLen, "%s%d", NAMES[note % 12], oct);
 }
 
+/**
+ * @brief Formats a MIDI note into 2 characters to fit inside narrow 11px SEQ grid cells.
+ *        Uppercase = natural note ("C4"), lowercase = sharp ("c4" means C#4).
+ */
 static inline void formatMidiShort(int note, char* out, size_t outLen) {
     static const char* const NAMES[12] = {
         "C", "c", "D", "d", "E", "F", "f", "G", "g", "A", "a", "B"
