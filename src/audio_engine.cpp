@@ -48,9 +48,9 @@ bool AudioEngine::begin(const DawState& initialState) {
     _bpm = initialState.bpm;
     _swingPct = initialState.swingPct;
     _masterVol = initialState.masterVol;
-    _monoOutput = initialState.monoOutput;
+    _outputMode = initialState.outputMode;
 
-    configureSpeaker(_monoOutput);
+    configureSpeaker(_outputMode == OUT_MONO);
 
     _telemetry.blockUs = (uint32_t)((1000000ULL * AMY_BLOCK_SIZE) / AMY_SAMPLE_RATE);
     _telemetry.bootStage = 0;
@@ -156,10 +156,10 @@ void AudioEngine::setSwing(uint8_t swingPct) {
     sendCmd(c);
 }
 
-void AudioEngine::setMonoMode(bool mono) {
+void AudioEngine::setOutputMode(OutputMode mode) {
     AudioCmd c = {};
-    c.type = CMD_SET_MONO_MODE;
-    c.paramA = mono ? 1 : 0;
+    c.type = CMD_SET_OUTPUT_MODE;
+    c.paramA = static_cast<uint8_t>(mode);
     sendCmd(c);
 }
 
@@ -472,12 +472,19 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
             }
             break;
         }
-        case CMD_SET_MONO_MODE: {
-            bool wantMono = (cmd.paramA != 0);
-            if (wantMono != _monoOutput) {
-                _monoOutput = wantMono;
-                configureSpeaker(_monoOutput);
+        case CMD_SET_OUTPUT_MODE: {
+            if (cmd.paramA >= OUT_COUNT) break; // right-to-panic
+            OutputMode mode = static_cast<OutputMode>(cmd.paramA);
+            bool needsMono = (mode == OUT_MONO); 
+            bool wasMono = (_outputMode == OUT_MONO);
+            
+            if (needsMono != wasMono) { // we only reconfigure if the mono/stereo state changes
+                configureSpeaker(needsMono);
             }
+            if ((_outputMode == OUT_PO_SYNC) && (mode != OUT_PO_SYNC)){
+                _syncPulseRemain = 0; 
+            }
+            _outputMode = mode;
             break;
         }
         case CMD_TRANSPORT_TOGGLE: {
@@ -487,7 +494,8 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
                 _currentStep = 0;
                 _sampleAccum = 0.0;
                 triggerStep(0);
-            } else {
+            } else { // pause
+                _syncPulseRemain = 0;
                 for (uint8_t t = 0; t < NUM_MELODIC_TRACKS; ++t) {
                     releaseSeqNote(t);
                 }
@@ -499,6 +507,7 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
             _telemetry.playing = false;
             _currentStep = 0;
             _sampleAccum = 0.0;
+            _syncPulseRemain = 0;
             for (uint8_t t = 0; t < NUM_MELODIC_TRACKS; ++t) {
                 releaseSeqNote(t);
             }
@@ -595,6 +604,13 @@ void AudioEngine::triggerStep(uint8_t step) {
             _telemetry.trackPulse[3] = anyAccent ? 255 : 195;
         }
     }
+
+    if ((_outputMode == OUT_PO_SYNC) && ((step%2) == 0 )) {
+        _syncPulseRemain = 110; // 110 samples = 2.5 ms at 44.1 kHz
+    }
+    if (_outputMode != OUT_PO_SYNC) {
+        _syncPulseRemain = 0;
+    }
 }
 
 void AudioEngine::advanceSequencer(uint32_t samplesRendered) {
@@ -667,31 +683,58 @@ void AudioEngine::audioTaskLoop() {
         int32_t maxR = 0;
         size_t outCount = 0;
 
-        if (_monoOutput) {
-            for (size_t i = 0; i < AMY_BLOCK_SIZE; ++i) {
-                int32_t l = rendered[i * 2];
-                int32_t r = rendered[i * 2 + 1];
-                int32_t m = (l + r) >> 1;
-                dst[i] = static_cast<int16_t>(m);
-                int32_t al = l < 0 ? -l : l;
-                int32_t ar = r < 0 ? -r : r;
-                if (al > maxL) maxL = al;
-                if (ar > maxR) maxR = ar;
-            }
-            outCount = AMY_BLOCK_SIZE;
-        } else {
-            for (size_t i = 0; i < stereoSamples; ++i) {
-                int16_t s = rendered[i];
-                dst[i] = s;
-                int32_t a = s < 0 ? -static_cast<int32_t>(s) : static_cast<int32_t>(s);
-                if ((i & 1) == 0) {
-                    if (a > maxL) maxL = a;
-                } else {
-                    if (a > maxR) maxR = a;
+        switch (_outputMode){
+            case OUT_MONO:
+                for (size_t i = 0; i < AMY_BLOCK_SIZE; ++i) {
+                    int32_t l = rendered[i * 2];
+                    int32_t r = rendered[i * 2 + 1];
+                    int32_t m = (l + r) >> 1;
+                    dst[i] = static_cast<int16_t>(m);
+                    int32_t al = l < 0 ? -l : l;
+                    int32_t ar = r < 0 ? -r : r;
+                    if (al > maxL) maxL = al;
+                    if (ar > maxR) maxR = ar;
                 }
-            }
-            outCount = stereoSamples;
+                outCount = AMY_BLOCK_SIZE;
+                break;
+            case OUT_STEREO:
+                for (size_t i = 0; i < stereoSamples; ++i) {
+                    int16_t s = rendered[i];
+                    dst[i] = s;
+                    int32_t a = s < 0 ? -static_cast<int32_t>(s) : static_cast<int32_t>(s);
+                    if ((i & 1) == 0) {
+                        if (a > maxL) maxL = a;
+                    } else {
+                        if (a > maxR) maxR = a;
+                    }
+                }
+                outCount = stereoSamples;
+                break;
+            case OUT_PO_SYNC:
+                for (size_t i = 0; i < AMY_BLOCK_SIZE; ++i) {
+                    // compute mono signal
+                    int32_t l = rendered[i * 2];
+                    int32_t r = rendered[i * 2 + 1];
+                    int32_t m = (l + r) >> 1;
+                    dst[i * 2 + 1] = static_cast<int16_t>(m); // right channel is mono audio
+                    // compute sync pulse on left channel
+                    int16_t p = 0;
+                    if (_syncPulseRemain > 0) {
+                        p = 28000;
+                        _syncPulseRemain--;
+                    }
+                    dst[i * 2] =  p; 
+                    int32_t ar = m < 0 ? -m : m; //? can i do this?
+                    int32_t al = p > 0 ? 32767 : 0;
+                    if (al > maxL) maxL = al;
+                    if (ar > maxR) maxR = ar;
+                }   
+                outCount = stereoSamples; 
+                break;
+            default:
+                break;
         }
+
 
         float newL = static_cast<float>(maxL) / 32768.0f;
         float newR = static_cast<float>(maxR) / 32768.0f;
@@ -708,7 +751,7 @@ void AudioEngine::audioTaskLoop() {
             dst,
             outCount,
             AMY_SAMPLE_RATE,
-            !_monoOutput,
+            (_outputMode != OUT_MONO),
             1,
             0,
             false

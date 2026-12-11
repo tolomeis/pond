@@ -17,7 +17,8 @@ private:
     int mapDrumKeyToLane(char c) const;
     void cycleTrackPatch(DawState& state, AudioEngine& audio, uint8_t track, int delta);
     void cycleTrackEngine(DawState& state, AudioEngine& audio, uint8_t track);
-
+    void cycleOutputMode(DawState& state, AudioEngine& audio);
+    
     bool _prevTab = false;
     bool _prevSpace = false;
     bool _prevEnter = false;

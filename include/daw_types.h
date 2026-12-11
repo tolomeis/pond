@@ -45,6 +45,13 @@ enum ViewMode : uint8_t {
     VIEW_COUNT
 };
 
+enum OutputMode: uint8_t {
+    OUT_MONO = 0,
+    OUT_STEREO,
+    OUT_PO_SYNC, // Pocket-operator sync output
+    OUT_COUNT
+};
+
 enum EngineType : uint8_t {
     ENGINE_JUNO = 0,
     ENGINE_DX7,
@@ -89,7 +96,7 @@ enum AudioCmdType : uint8_t {
     CMD_SET_VOLUME,
     CMD_SET_BPM,
     CMD_SET_SWING,
-    CMD_SET_MONO_MODE,
+    CMD_SET_OUTPUT_MODE,
     CMD_TRANSPORT_TOGGLE,
     CMD_TRANSPORT_STOP,
     CMD_SET_TRACK_MUTE,
@@ -126,7 +133,7 @@ struct DawState {
     uint16_t bpm = 120;           // 40..240
     uint8_t swingPct = 50;        // 50..75 (50 = straight)
     float masterVol = 0.80f;      // 0.0..1.0
-    bool monoOutput = true;       // Default mono for lower latency & Cardputer speaker
+    OutputMode outputMode = OUT_MONO; // Default mono mode
     bool playing = false;
     bool liveRec = false;         // Armed live recording into active track
     bool showHelp = false;        // Context-aware help overlay (` key)

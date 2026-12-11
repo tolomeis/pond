@@ -562,9 +562,7 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
                 showToast(state, msg);
             }
             if (charJustPressed('o')) {
-                state.monoOutput = !state.monoOutput;
-                audio.setMonoMode(state.monoOutput);
-                showToast(state, state.monoOutput ? "OUT: MONO (FAST)" : "OUT: STEREO (HP)");
+                cycleOutputMode(state, audio);
             }
         }
     } else if (state.view == VIEW_MIX) {
@@ -613,9 +611,7 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
                 showToast(state, othersMuted ? "SOLO OFF" : "SOLO ACTIVE", 800);
             }
             if (charJustPressed('o')) {
-                state.monoOutput = !state.monoOutput;
-                audio.setMonoMode(state.monoOutput);
-                showToast(state, state.monoOutput ? "OUT: MONO (FAST)" : "OUT: STEREO (HP)");
+                cycleOutputMode(state, audio);
             }
             if (charJustPressed('[')) {
                 if (state.swingPct > 50) state.swingPct = (state.swingPct >= 52) ? (state.swingPct - 2) : 50;
@@ -633,6 +629,24 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
     }
 
     memcpy(_prevCharDown, curCharDown, sizeof(_prevCharDown));
+}
+
+void InputManager::cycleOutputMode(DawState& state, AudioEngine& audio){
+    state.outputMode = static_cast<OutputMode>((state.outputMode + 1) % OUT_COUNT); // dirty but works
+    audio.setOutputMode(state.outputMode);
+    switch (state.outputMode){
+        case OUT_MONO:
+            showToast(state, "OUT: MONO");
+            break;
+        case OUT_STEREO:
+            showToast(state, "OUT: STEREO");
+            break;
+        case OUT_PO_SYNC:
+            showToast(state, "OUT: PO-SYNC MODE");
+            break;
+        default:
+            break;
+    }
 }
 
 } // namespace pond

@@ -51,6 +51,10 @@ private:
     uint16_t _colViolet = 0;
     uint16_t _colWhiteKey = 0;
     uint16_t _colBlackKey = 0;
+
+    // Mode colors, texts and symbols
+    static constexpr const char* MODE_TAGS[OUT_COUNT] = {"M", "S", "P"};
+    static constexpr const char* MODE_NAMES[OUT_COUNT] = {"MONO", "STER", "SYNC"};
 };
 
 } // namespace pond

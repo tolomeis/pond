@@ -23,7 +23,7 @@ public:
     void setMasterVolume(float vol);
     void setBpm(uint16_t bpm);
     void setSwing(uint8_t swingPct);
-    void setMonoMode(bool mono);
+    void setOutputMode(OutputMode mode);
     void toggleTransport();
     void stopTransport();
     void setTrackMute(uint8_t track, bool muted);
@@ -35,7 +35,7 @@ private:
     static void audioTaskEntry(void* arg);
     void audioTaskLoop();
 
-    void configureSpeaker(bool mono);
+    void configureSpeaker(bool mono); // actual hw control layer, we still need this 
     void initAmy();
     void applyCmd(const AudioCmd& cmd);
     void configureSynthTrack(uint8_t track, EngineType engine, uint8_t patchIdx);
@@ -56,8 +56,9 @@ private:
     uint16_t _bpm = 120;
     uint8_t _swingPct = 50;
     float _masterVol = 0.80f;
-    bool _monoOutput = true;
+    OutputMode _outputMode = OUT_MONO;
     bool _playing = false;
+    int32_t _syncPulseRemain = 0; // PO_SYNC pulse countdown in samples
 
     uint8_t _currentStep = 0;
     double _sampleAccum = 0.0;

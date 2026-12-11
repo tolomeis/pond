@@ -156,9 +156,12 @@ void GuiManager::drawTopBar(const DawState& state, const AudioTelemetry& telemet
     _canvas.setTextColor(loadPct > 75 ? _colCoral : _colMuted);
     _canvas.drawString(buf, 208, 5);
 
-    // Mono / Stereo 1-char tag
-    _canvas.setTextColor(state.monoOutput ? _colMint : _colCyan);
-    _canvas.drawString(state.monoOutput ? "M" : "S", 231, 5);
+    // Mono / Stereo / PO-SYNC 1-char tag
+    const uint16_t modeColors[OUT_COUNT] = {_colMint, _colCyan, _colAmber};
+    uint8_t idx = static_cast<uint8_t>(state.outputMode);
+    _canvas.setTextColor(modeColors[idx]);
+    _canvas.drawString(MODE_TAGS[idx], 231, 5);
+    
 }
 
 void GuiManager::drawVuMini(int x, int y, int w, int h, float levelL, float levelR) {
@@ -505,7 +508,7 @@ void GuiManager::drawSynthView(const DawState& state, const AudioTelemetry& tele
     char sys[56];
     snprintf(sys, sizeof(sys), "SWG:%u%% OUT:%s DSP:%lu/%luu RAM:%luK",
              state.swingPct,
-             state.monoOutput ? "MONO" : "STER",
+             MODE_NAMES[static_cast<uint8_t>(state.outputMode)],
              static_cast<unsigned long>(telemetry.renderUs),
              static_cast<unsigned long>(telemetry.blockUs),
              static_cast<unsigned long>(telemetry.freeHeapBytes / 1024U));
@@ -591,7 +594,7 @@ void GuiManager::drawHelpOverlay(const DawState& state) {
             _canvas.drawString("; / .     : Select track (T1-T3)", 10, y); y += dy;
             _canvas.drawString(", / /  '  : Patch / Engine cycle", 10, y); y += dy;
             _canvas.drawString("[ / ]     : Groove Swing (50-75%)", 10, y); y += dy;
-            _canvas.drawString("o         : Mono (fast) / Stereo HP", 10, y); y += dy;
+            _canvas.drawString("o         : Mono / Stereo / PO-SYNC", 10, y); y += dy;
             break;
         case VIEW_MIX:
             _canvas.drawString(", / /     : Select channel strip", 10, y); y += dy;
