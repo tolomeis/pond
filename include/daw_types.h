@@ -17,6 +17,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <math.h>
 
 namespace pond {
 
@@ -117,13 +118,68 @@ struct Pattern {
     uint8_t drumAccent[NUM_STEPS] = {0};  // Bit `l` set => drum lane `l` is accented
 };
 
+/**
+ * @brief AMY per-voice filter topologies (numeric values match `FILTER_*` in `amy.h`).
+ *
+ * Uses a `FLT_` prefix to avoid C preprocessor collisions with `amy.h`'s `#define FILTER_*` macros.
+ */
+enum FilterType : uint8_t {
+    FLT_NONE   = 0,  ///< Bypass / no filter
+    FLT_LPF    = 1,  ///< 12 dB/oct 2-pole low-pass filter
+    FLT_BPF    = 2,  ///< Band-pass filter
+    FLT_HPF    = 3,  ///< High-pass filter
+    FLT_LPF24  = 4,  ///< 24 dB/oct 4-pole resonant low-pass (classic Juno / Moog style)
+    FLT_NOTCH  = 5,  ///< Notch / band-reject filter
+    FLT_PHASER = 6,  ///< All-pass phaser filter
+    FLT_COUNT
+};
+
+static const char* const FILTER_SHORT_NAMES[FLT_COUNT] = {
+    "OFF", "LP12", "BPF", "HPF", "LP24", "NTCH", "PHSR"
+};
+
+/**
+ * @brief Unified synth parameter IDs for live tweaking, automation (M3), and hardware knobs (M7).
+ *
+ * All continuous parameters use normalized `[0.0f, 1.0f]` ranges on the UI/command side;
+ * discrete parameters (like `PARAM_FILTER_TYPE`) pass their enum index as a float.
+ */
+enum SynthParam : uint8_t {
+    PARAM_CUTOFF = 0,     ///< Normalized 0.0..1.0 -> log-mapped 80..12000 Hz
+    PARAM_RESONANCE,      ///< Normalized 0.0..1.0 -> mapped to safe AMY Q 0.7..10.0
+    PARAM_FILTER_TYPE,    ///< FilterType enum index (0..FLT_COUNT-1)
+    PARAM_COUNT
+};
+
 /** @brief Per-track sound and mix configuration. */
 struct TrackConfig {
     EngineType engine = ENGINE_JUNO;
-    uint8_t patchIdx = 0;  // 0..127 (Juno/DX7), 0..3 (Piano), 0 (Drums)
-    float volume = 0.85f;  // 0.0..1.0 track gain multiplier
-    bool muted = false;    // True silences both sequenced and live notes on this track
+    uint8_t patchIdx = 0;               // 0..127 (Juno/DX7), 0..3 (Piano), 0 (Drums)
+    float volume = 0.85f;               // 0.0..1.0 track gain multiplier
+    bool muted = false;                 // True silences both sequenced and live notes on this track
+    float cutoff = 1.0f;                // Normalized filter cutoff (0.0..1.0 -> 80..12000 Hz)
+    float resonance = 0.0f;             // Normalized filter resonance (0.0..1.0 -> Q 0.7..10.0)
+    FilterType filterType = FLT_LPF24;  // Default 24 dB/oct LPF so first cutoff sweep works immediately
 };
+
+/** @brief Converts normalized cutoff knob `[0.0, 1.0]` to logarithmic Hz (`80 .. 12000 Hz`). */
+inline float cutoffNormToHz(float norm) {
+    float c = (norm < 0.0f) ? 0.0f : (norm > 1.0f ? 1.0f : norm);
+    return 80.0f * powf(150.0f, c);
+}
+
+/** @brief Converts normalized resonance knob `[0.0, 1.0]` to safe AMY Q (`0.7 .. 10.0`). */
+inline float resonanceNormToQ(float norm) {
+    float r = (norm < 0.0f) ? 0.0f : (norm > 1.0f ? 1.0f : norm);
+    return 0.7f + r * 9.3f;
+}
+
+/** @brief Resets a track's UI/DSP filter knob cache to clean defaults when loading a new patch. */
+inline void resetTrackFilter(TrackConfig& tr) {
+    tr.cutoff = 1.0f;
+    tr.resonance = 0.0f;
+    tr.filterType = FLT_LPF24;
+}
 
 /** @brief Cross-core command opcodes sent from Core 1 (UI) to Core 0 (Audio). */
 enum AudioCmdType : uint8_t {
@@ -141,9 +197,9 @@ enum AudioCmdType : uint8_t {
     CMD_TRANSPORT_TOGGLE,
     CMD_TRANSPORT_STOP,
     CMD_SET_TRACK_MUTE,
-    CMD_SET_TRACK_VOL
+    CMD_SET_TRACK_VOL,
+    CMD_SET_SYNTH_PARAM
 };
-
 /**
  * @brief Fixed-size, trivially-copyable message passed over FreeRTOS `xQueueSend`.
  *

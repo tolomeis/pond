@@ -94,6 +94,9 @@ public:
     /** @brief Sets per-track mix gain multiplier (typically [0.0, 1.0]). */
     void setTrackVolume(uint8_t track, float vol);
 
+    /** @brief Sets a unified synth parameter (`PARAM_CUTOFF`, `PARAM_RESONANCE`, `PARAM_FILTER_TYPE`, ...). */
+    void setSynthParam(uint8_t track, SynthParam param, float value);
+
     /**
      * @brief Read-only access to live Core 0 -> Core 1 telemetry (VU peaks, playhead, CPU load).
      *
@@ -124,6 +127,9 @@ private:
 
     /** @brief Configures AMY synth channel (1..3) with voice count and patch number for a melodic track. */
     void configureSynthTrack(uint8_t track, EngineType engine, uint8_t patchIdx);
+
+    /** @brief Sends `_tracks[track]`'s live filter type, cutoff Hz, and Q resonance to AMY osc 0. */
+    void applyTrackFilter(uint8_t track);
 
     /** @brief Maps POND track index (0..3) to AMY synth/MIDI channel (1, 2, 3, 10). */
     uint8_t synthChannelForTrack(uint8_t track) const;

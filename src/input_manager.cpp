@@ -150,6 +150,7 @@ void InputManager::cycleTrackPatch(DawState& state, AudioEngine& audio, uint8_t 
     uint8_t maxP = (tr.engine == ENGINE_PIANO) ? 4 : 128;
     int next = (static_cast<int>(tr.patchIdx) + delta + maxP) % maxP;
     tr.patchIdx = static_cast<uint8_t>(next);
+    resetTrackFilter(tr);
     releaseAllNotes(state, audio);
     audio.setTrackPatch(track, tr.engine, tr.patchIdx);
 
@@ -169,6 +170,7 @@ void InputManager::cycleTrackEngine(DawState& state, AudioEngine& audio, uint8_t
     EngineType next = static_cast<EngineType>((tr.engine + 1) % 3); // JUNO -> DX7 -> PIANO
     tr.engine = next;
     tr.patchIdx = 0;
+    resetTrackFilter(tr);
     releaseAllNotes(state, audio);
     audio.setTrackPatch(track, tr.engine, tr.patchIdx);
 
@@ -639,24 +641,71 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
         }
     } else if (state.view == VIEW_SYNTH) {
         // ---------------------------------------------------------------------
-        // VIEW_SYNTH: Synth engine & preset browser + Swing & Output Mode
+        // VIEW_SYNTH: Synth engine/preset browser + live filter + Swing & Output Mode
         // ---------------------------------------------------------------------
+        // Clamp target to melodic tracks (0..2) so SYNTH controls always match the expanded card
+        uint8_t trIdx = (state.activeTrack < NUM_MELODIC_TRACKS) ? state.activeTrack : 0;
+
         if (upEdge || (noMod && charJustPressed(';'))) {
-            state.activeTrack = (state.activeTrack + NUM_MELODIC_TRACKS - 1) % NUM_MELODIC_TRACKS;
+            state.activeTrack = (trIdx + NUM_MELODIC_TRACKS - 1) % NUM_MELODIC_TRACKS;
             state.dirty = true;
         }
         if (downEdge || (noMod && charJustPressed('.'))) {
-            state.activeTrack = (state.activeTrack + 1) % NUM_MELODIC_TRACKS;
+            state.activeTrack = (trIdx + 1) % NUM_MELODIC_TRACKS;
             state.dirty = true;
         }
         if (leftEdge || (noMod && charJustPressed(','))) {
-            cycleTrackPatch(state, audio, state.activeTrack, -1);
+            state.activeTrack = trIdx;
+            cycleTrackPatch(state, audio, trIdx, -1);
         }
         if (rightEdge || (noMod && charJustPressed('/'))) {
-            cycleTrackPatch(state, audio, state.activeTrack, +1);
+            state.activeTrack = trIdx;
+            cycleTrackPatch(state, audio, trIdx, +1);
         }
         if (noMod) {
-            if (charJustPressed('\'')) cycleTrackEngine(state, audio, state.activeTrack);
+            TrackConfig& tr = state.tracks[trIdx];
+            if (charJustPressed('\'')) {
+                state.activeTrack = trIdx;
+                cycleTrackEngine(state, audio, trIdx);
+            }
+            // q / w: Filter Cutoff Down / Up (Shift for fine 2% steps, normal 5% sweeps)
+            if (charJustPressed('q') || charJustPressed('w')) {
+                state.activeTrack = trIdx;
+                float step = ks.shift ? 0.02f : 0.05f;
+                tr.cutoff += charJustPressed('w') ? step : -step;
+                if (tr.cutoff < 0.0f) tr.cutoff = 0.0f;
+                if (tr.cutoff > 1.0f) tr.cutoff = 1.0f;
+                audio.setSynthParam(trIdx, PARAM_CUTOFF, tr.cutoff);
+                float hz = cutoffNormToHz(tr.cutoff);
+                char msg[24];
+                if (hz >= 1000.0f) {
+                    snprintf(msg, sizeof(msg), "T%u CUT %.1fkHz", trIdx + 1, hz / 1000.0f);
+                } else {
+                    snprintf(msg, sizeof(msg), "T%u CUT %dHz", trIdx + 1, static_cast<int>(hz + 0.5f));
+                }
+                showToast(state, msg, 700);
+            }
+            // a / s: Filter Resonance Down / Up (normalized 0..1 -> AMY Q 0.7..10.0)
+            if (charJustPressed('a') || charJustPressed('s')) {
+                state.activeTrack = trIdx;
+                float step = ks.shift ? 0.03f : 0.08f;
+                tr.resonance += charJustPressed('s') ? step : -step;
+                if (tr.resonance < 0.0f) tr.resonance = 0.0f;
+                if (tr.resonance > 1.0f) tr.resonance = 1.0f;
+                audio.setSynthParam(trIdx, PARAM_RESONANCE, tr.resonance);
+                char msg[24];
+                snprintf(msg, sizeof(msg), "T%u RES Q%.1f", trIdx + 1, resonanceNormToQ(tr.resonance));
+                showToast(state, msg, 700);
+            }
+            // x: Cycle Filter Type (OFF -> LP12 -> BPF -> HPF -> LP24 -> NTCH -> PHSR)
+            if (charJustPressed('x')) {
+                state.activeTrack = trIdx;
+                tr.filterType = static_cast<FilterType>((tr.filterType + 1) % FLT_COUNT);
+                audio.setSynthParam(trIdx, PARAM_FILTER_TYPE, static_cast<float>(tr.filterType));
+                char msg[24];
+                snprintf(msg, sizeof(msg), "T%u FLT: %s", trIdx + 1, FILTER_SHORT_NAMES[tr.filterType]);
+                showToast(state, msg, 800);
+            }
             if (charJustPressed('[')) {
                 if (state.swingPct > 50) state.swingPct = (state.swingPct >= 52) ? (state.swingPct - 2) : 50;
                 audio.setSwing(state.swingPct);

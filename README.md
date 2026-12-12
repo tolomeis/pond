@@ -122,8 +122,11 @@ Lower Octave (C to B):
 | Key | Action |
 |---|---|
 | `;` / `.` (or `Fn + ↑/↓`) | Select Track (`T1`–`T3`) |
-| `,` / `/` (or `Fn + ←/→`) | Previous / Next Patch |
+| `,` / `/` (or `Fn + ←/→`) | Previous / Next Patch (resets track filter to factory default) |
 | `'` | Cycle Engine (`JUNO` / `DX7` / `PIANO`) |
+| `q` / `w` | Live **Filter Cutoff** Down / Up (`80 Hz` – `12 kHz`, hold `Shift` for fine steps) |
+| `a` / `s` | Live **Filter Resonance** Down / Up (`Q 0.7` – `10.0`, hold `Shift` for fine steps) |
+| `x` | Cycle **Filter Type** (`OFF` / `LP12` / `BPF` / `HPF` / `LP24` / `NTCH` / `PHSR`) |
 | `[` / `]` | Adjust Groove **Swing** (`50%` straight – `75%` heavy shuffle) |
 | `o` | Cycle Output Mode: **Mono** (built-in speaker) → **Stereo** (3.5mm headphones) → **PO-SYNC** (Left = 2 PPQN click track, Right = mono audio for Pocket Operators / Volcas) |
 

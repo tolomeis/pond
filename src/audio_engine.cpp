@@ -256,6 +256,15 @@ void AudioEngine::setTrackVolume(uint8_t track, float vol) {
     sendCmd(c);
 }
 
+void AudioEngine::setSynthParam(uint8_t track, SynthParam param, float value) {
+    AudioCmd c = {};
+    c.type = CMD_SET_SYNTH_PARAM;
+    c.paramA = track;
+    c.paramB = static_cast<uint16_t>(param);
+    c.value = value;
+    sendCmd(c);
+}
+
 // =============================================================================
 // Core 0 internal methods (ONLY ever executed inside the `PondAudio` task)
 // =============================================================================
@@ -307,6 +316,7 @@ void AudioEngine::configureSynthTrack(uint8_t track, EngineType engine, uint8_t 
     if (track >= NUM_MELODIC_TRACKS) return;
     _tracks[track].engine = engine;
     _tracks[track].patchIdx = patchIdx;
+    resetTrackFilter(_tracks[track]);
 
     // Silence any sounding sequencer or live note on this synth before swapping its patch
     uint8_t synthCh = synthChannelForTrack(track);
@@ -672,6 +682,32 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
             }
             break;
         }
+        case CMD_SET_SYNTH_PARAM: {
+            if (cmd.paramA >= NUM_MELODIC_TRACKS) break;
+            TrackConfig& tr = _tracks[cmd.paramA];
+            float clamped = cmd.value < 0.0f ? 0.0f : (cmd.value > 1.0f ? 1.0f : cmd.value);
+            switch (static_cast<SynthParam>(cmd.paramB)) {
+                case PARAM_CUTOFF:
+                    tr.cutoff = clamped;
+                    applyTrackFilter(cmd.paramA);
+                    break;
+                case PARAM_RESONANCE:
+                    tr.resonance = clamped;
+                    applyTrackFilter(cmd.paramA);
+                    break;
+                case PARAM_FILTER_TYPE: {
+                    uint8_t ft = static_cast<uint8_t>(cmd.value + 0.5f);
+                    if (ft < FLT_COUNT) {
+                        tr.filterType = static_cast<FilterType>(ft);
+                        applyTrackFilter(cmd.paramA);
+                    }
+                    break;
+                }
+                default:
+                    break;
+            }
+            break;
+        }
     }
 }
 
@@ -820,6 +856,29 @@ void AudioEngine::advanceSequencer(uint32_t samplesRendered) {
         triggerStep(_currentStep);
         curLen = stepDurationSamples(_currentStep);
     }
+}
+
+
+/**
+ * @brief Pushes a melodic track's live filter settings (`filterType`, `cutoff`, `resonance`)
+ *        to AMY oscillator offset `0` across all voices of that synth channel.
+ *
+ * Why `e.osc = 0`?
+ *   In AMY's built-in Juno and DX7 patches, osc offset 0 is the master output/mixer stage of
+ *   each voice. Setting `e.osc = 0` ensures we filter ONLY the voice output—not LFOs or FM
+ *   modulators—while preserving Juno's built-in key-tracking and filter envelope coefficients.
+ */
+void AudioEngine::applyTrackFilter(uint8_t track) {
+    if (track >= NUM_MELODIC_TRACKS) return;
+    const TrackConfig& tr = _tracks[track];
+
+    amy_event e = amy_default_event();
+    e.synth = synthChannelForTrack(track);
+    e.osc = 0;
+    e.filter_type = static_cast<uint8_t>(tr.filterType);
+    e.filter_freq_coefs[0] = cutoffNormToHz(tr.cutoff);
+    e.resonance = resonanceNormToQ(tr.resonance); // Safe Q >= 0.7 (AMY divides by resonance!)
+    amy_add_event(&e);
 }
 
 /**

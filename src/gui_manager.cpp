@@ -11,6 +11,7 @@
 #include "patch_names.h"
 
 #include <stdio.h>
+#include <string.h>
 
 namespace pond {
 
@@ -550,34 +551,89 @@ void GuiManager::drawDrumView(const DawState& state, const AudioTelemetry& telem
 }
 
 /**
- * @brief Draws `VIEW_SYNTH`: 3 melodic track engine/patch cards + bottom system telemetry bar.
+ * @brief Draws `VIEW_SYNTH`: 3 melodic track engine/patch cards (with the selected track expanded
+ *        to show live Filter Type, Cutoff, and Resonance bars) + bottom system telemetry bar.
  *
  * Bottom strip shows Swing %, Output Mode (`MONO`/`STER`/`SYNC`), Core 0 DSP render time vs.
  * block budget (`renderUs / blockUs`), and free internal SRAM in KB.
  */
 void GuiManager::drawSynthView(const DawState& state, const AudioTelemetry& telemetry) {
-    // 3 Melodic Track Patch Selectors (T1 LEAD, T2 BASS, T3 KEYS)
+    // Expand the selected melodic track (defaulting to T1 if T4 808 is active globally)
+    int selTrack = (state.activeTrack < NUM_MELODIC_TRACKS) ? state.activeTrack : 0;
+    int ry = 20;
+
     for (int t = 0; t < NUM_MELODIC_TRACKS; ++t) {
-        int ry = 21 + t * 26;
-        bool sel = (state.activeTrack == t);
+        bool sel = (t == selTrack);
+        int cardH = sel ? 38 : 18;
         const TrackConfig& tr = state.tracks[t];
         uint16_t tCol = trackColor(t);
 
-        _canvas.fillRoundRect(4, ry, 232, 23, 3, _colCard);
-        _canvas.drawRoundRect(4, ry, 232, 23, 3, sel ? tCol : _colBorder);
+        _canvas.fillRoundRect(4, ry, 232, cardH, 3, _colCard);
+        _canvas.drawRoundRect(4, ry, 232, cardH, 3, sel ? tCol : _colBorder);
 
-        _canvas.fillRoundRect(8, ry + 4, 46, 15, 2, sel ? tCol : _colBorder);
+        // Row 1: Track badge, Engine badge, Patch label, (compact filter tag on unselected rows)
+        _canvas.fillRoundRect(8, ry + 3, 46, 12, 2, sel ? tCol : _colBorder);
         _canvas.setTextColor(_colBg);
-        _canvas.drawString(TRACK_FULL_NAMES[t], 10, ry + 8);
+        _canvas.drawString(TRACK_FULL_NAMES[t], 10, ry + 5);
 
-        _canvas.fillRoundRect(58, ry + 4, 34, 15, 2, engineColor(tr.engine));
+        _canvas.fillRoundRect(57, ry + 3, 30, 12, 2, engineColor(tr.engine));
         _canvas.setTextColor(_colBg);
-        _canvas.drawString(ENGINE_SHORT_NAMES[tr.engine], 61, ry + 8);
+        _canvas.drawString(ENGINE_SHORT_NAMES[tr.engine], 60, ry + 5);
 
         char lbl[32];
         formatPatchLabel(tr.engine, tr.patchIdx, lbl, sizeof(lbl));
+        if (!sel && strlen(lbl) > 17) lbl[17] = '\0'; // Keep clear of right-side filter badge
         _canvas.setTextColor(sel ? _colText : _colMuted);
-        _canvas.drawString(lbl, 97, ry + 8);
+        _canvas.drawString(lbl, 91, ry + 5);
+
+        uint8_t ftIdx = (tr.filterType < FLT_COUNT) ? static_cast<uint8_t>(tr.filterType) : 0;
+        if (!sel) {
+            // Compact filter badge on collapsed tracks
+            _canvas.setTextColor(tr.filterType == FLT_NONE ? _colBorder : _colMuted);
+            _canvas.drawString(FILTER_SHORT_NAMES[ftIdx], 206, ry + 5);
+        } else {
+            // Row 2 (selected track): Filter Type pill + live Cutoff & Resonance bars
+            bool fltOn = (tr.filterType != FLT_NONE);
+
+            // Filter Type pill [LP24]
+            _canvas.fillRoundRect(8, ry + 20, 30, 13, 2, fltOn ? _colAmber : _colBg);
+            _canvas.setTextColor(fltOn ? _colBg : _colMuted);
+            _canvas.drawString(FILTER_SHORT_NAMES[ftIdx], 11, ry + 23);
+
+            // Cutoff bar (C) + Hz/kHz readout
+            _canvas.setTextColor(fltOn ? _colCyan : _colMuted);
+            _canvas.drawString("C", 42, ry + 23);
+            _canvas.fillRect(50, ry + 22, 52, 9, _colBg);
+            _canvas.drawRect(50, ry + 22, 52, 9, _colBorder);
+            int cutW = static_cast<int>(tr.cutoff * 50.0f);
+            if (cutW > 0) {
+                _canvas.fillRect(51, ry + 23, cutW, 7, fltOn ? _colCyan : _colBorder);
+            }
+            float hz = cutoffNormToHz(tr.cutoff);
+            char vBuf[10];
+            if (hz >= 1000.0f) {
+                snprintf(vBuf, sizeof(vBuf), "%.1fk", hz / 1000.0f);
+            } else {
+                snprintf(vBuf, sizeof(vBuf), "%dH", static_cast<int>(hz + 0.5f));
+            }
+            _canvas.setTextColor(fltOn ? _colText : _colMuted);
+            _canvas.drawString(vBuf, 105, ry + 23);
+
+            // Resonance bar (R) + Q readout
+            _canvas.setTextColor(fltOn ? _colCoral : _colMuted);
+            _canvas.drawString("R", 142, ry + 23);
+            _canvas.fillRect(150, ry + 22, 48, 9, _colBg);
+            _canvas.drawRect(150, ry + 22, 48, 9, _colBorder);
+            int resW = static_cast<int>(tr.resonance * 46.0f);
+            if (resW > 0) {
+                _canvas.fillRect(151, ry + 23, resW, 7, fltOn ? _colCoral : _colBorder);
+            }
+            snprintf(vBuf, sizeof(vBuf), "Q%.1f", resonanceNormToQ(tr.resonance));
+            _canvas.setTextColor(fltOn ? _colText : _colMuted);
+            _canvas.drawString(vBuf, 201, ry + 23);
+        }
+
+        ry += cardH + 2;
     }
 
     // Bottom System / Audio Config Strip
@@ -675,10 +731,10 @@ void GuiManager::drawHelpOverlay(const DawState& state) {
             _canvas.drawString("BS / DEL  : Clear cell / Clear lane", 10, y); y += dy;
             break;
         case VIEW_SYNTH:
-            _canvas.drawString("; / .     : Select track (T1-T3)", 10, y); y += dy;
-            _canvas.drawString(", / /  '  : Patch / Engine cycle", 10, y); y += dy;
-            _canvas.drawString("[ / ]     : Groove Swing (50-75%)", 10, y); y += dy;
-            _canvas.drawString("o         : Mono / Stereo / PO-SYNC", 10, y); y += dy;
+            _canvas.drawString(";/. ,// ' : Track / Patch / Engine", 10, y); y += dy;
+            _canvas.drawString("q/w  a/s  : Filter Cutoff / Res", 10, y); y += dy;
+            _canvas.drawString("x         : Filter Type (LP24/HPF..)", 10, y); y += dy;
+            _canvas.drawString("[/]  o    : Swing / Mono-Ster-Sync", 10, y); y += dy;
             break;
         case VIEW_MIX:
             _canvas.drawString(", / /     : Select channel strip", 10, y); y += dy;
