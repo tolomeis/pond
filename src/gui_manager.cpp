@@ -82,8 +82,9 @@ bool GuiManager::renderIfNeeded(DawState& state, const AudioTelemetry& telemetry
     if (!_spriteReady) return false;
 
     uint32_t now = millis();
+    uint8_t curStep = telemetryStep(telemetry);
     bool toastActive = (state.toastUntilMs > now && state.toastText[0] != '\0');
-    bool stepChanged = (telemetry.playing && telemetry.currentStep != _lastStep);
+    bool stepChanged = (telemetry.playing && curStep != _lastStep);
     bool playChanged = (telemetry.playing != _lastPlaying);
     bool toastChanged = (toastActive != _lastToastActive);
 
@@ -107,7 +108,7 @@ bool GuiManager::renderIfNeeded(DawState& state, const AudioTelemetry& telemetry
 
     // Snapshot dirty-tracking state before drawing
     state.dirty = false;
-    _lastStep = telemetry.currentStep;
+    _lastStep = curStep;
     _lastPlaying = telemetry.playing;
     _lastToastActive = toastActive;
     _lastMetersActive = metersMoving;
@@ -390,7 +391,7 @@ void GuiManager::drawPlayView(const DawState& state, const AudioTelemetry& telem
         bool hasHit = (state.activeTrack < NUM_MELODIC_TRACKS)
             ? (state.pattern.melodic[state.activeTrack][s].note > 0)
             : (state.pattern.drumMask[s] != 0);
-        bool isHead = (telemetry.playing && telemetry.currentStep == s);
+        bool isHead = (telemetry.playing && telemetryStep(telemetry) == s);
         uint16_t fill = hasHit ? tCol : _colBg;
         _canvas.fillRect(px, py, 8, 9, fill);
         _canvas.drawRect(px, py, 8, 9, isHead ? _colText : _colBorder);
@@ -449,7 +450,7 @@ void GuiManager::drawSeqView(const DawState& state, const AudioTelemetry& teleme
             const MelodicStep& ms = state.pattern.melodic[t][s];
             bool on = ms.note > 0;
             bool isCursor = (t == state.seqTrack && s == state.seqStep);
-            bool isHead = (telemetry.playing && telemetry.currentStep == s);
+            bool isHead = (telemetry.playing && telemetryStep(telemetry) == s);
 
             uint16_t bg = (s % 4 == 0) ? _colCard : _colBg; // Subtle highlight on beats 1, 5, 9, 13
             if (on) bg = muted ? _colBorder : tCol;
@@ -491,7 +492,7 @@ void GuiManager::drawSeqView(const DawState& state, const AudioTelemetry& teleme
     for (int s = 0; s < NUM_STEPS; ++s) {
         int px = gridX + s * cellW + (s / 4) * 3;
         bool hit = state.pattern.drumMask[s] != 0;
-        bool isHead = (telemetry.playing && telemetry.currentStep == s);
+        bool isHead = (telemetry.playing && telemetryStep(telemetry) == s);
         _canvas.fillRect(px, dy, cellW - 1, 8, hit ? _colCoral : _colCard);
         if (isHead) _canvas.drawRect(px, dy, cellW - 1, 8, _colText);
     }
@@ -548,7 +549,7 @@ void GuiManager::drawDrumView(const DawState& state, const AudioTelemetry& telem
             bool hit = (state.pattern.drumMask[s] & lBit) != 0;
             bool acc = (state.pattern.drumAccent[s] & lBit) != 0;
             bool isCursor = (l == state.drumLane && s == state.drumStep);
-            bool isHead = (telemetry.playing && telemetry.currentStep == s);
+            bool isHead = (telemetry.playing && telemetryStep(telemetry) == s);
 
             uint16_t fill = (s % 4 == 0) ? _colCard : _colBg;
             if (hit) fill = acc ? _colText : lCol;

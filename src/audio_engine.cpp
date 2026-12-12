@@ -26,13 +26,16 @@
 namespace pond {
 
 /**
- * @brief Disabled: AMY (1.2.224) never initializes `mod_synthinfo::last_logfreq` in `reset_modosc()`,
- *        and its note-on history reset is commented out (`amy.c` ~2271). Enabling `portamento_ms`
- *        before a voice has sounded makes it glide from uninitialized heap memory (NaN/huge pitch):
- *        noise, DSP overload, then a permanently silent voice. Re-enable only once that is fixed
- *        upstream or every voice is primed with a silent note after each patch load.
+ * @brief Note on AMY (1.2.224) portamento safety:
+ *   AMY's `reset_modosc()` does not initialize `mod_synthinfo::last_logfreq`. On multi-voice
+ *   synths (`voices > 1`), a freshly allocated voice can have uninitialized `last_logfreq`
+ *   (NaN/huge pitch) if portamento is enabled on its first note.
+ *   On 1-voice synths (`T2 BASS`, `voices == 1`) with TB-303 slides, `glideIn` ONLY fires when
+ *   `prevNote >= 0`—meaning the single voice has already rendered at least one block with
+ *   `portamento_alpha == 0` and written a valid finite `last_logfreq`! So we safely enable
+ *   real 65 ms AMY pitch glide on 1-voice tracks while using clean legato overlap on poly tracks.
  */
-static constexpr bool kUseAmyPortamento = false;
+static constexpr uint16_t MONO_SLIDE_PORTAMENTO_MS = 65;
 
 /**
  * @brief Default musical balance (base velocity) for each of the 8 drum lanes on Track 4.
@@ -86,8 +89,27 @@ void AudioEngine::configureSpeaker() {
     M5Cardputer.Speaker.setChannelVolume(0, 255);
 }
 
+void AudioEngine::syncRiseCb(void* arg) {
+    AudioEngine* self = static_cast<AudioEngine*>(arg);
+    if (self->_syncMode == SYNC_PO_G1 && self->_playing) {
+        digitalWrite(PO_SYNC_GPIO_PIN, HIGH);
+        self->_telemetry.syncPulseHigh = true;
+        if (self->_syncFallTimer) {
+            esp_timer_stop(self->_syncFallTimer);
+            esp_timer_start_once(self->_syncFallTimer, SYNC_PULSE_WIDTH_US);
+        }
+    }
+}
+
+void AudioEngine::syncFallCb(void* arg) {
+    AudioEngine* self = static_cast<AudioEngine*>(arg);
+    digitalWrite(PO_SYNC_GPIO_PIN, LOW);
+    self->_telemetry.syncPulseHigh = false;
+}
+
 void AudioEngine::clearSyncPulse() {
-    _syncPulseBlocks = 0;
+    if (_syncRiseTimer) esp_timer_stop(_syncRiseTimer);
+    if (_syncFallTimer) esp_timer_stop(_syncFallTimer);
     _telemetry.syncPulseHigh = false;
     digitalWrite(PO_SYNC_GPIO_PIN, LOW);
 }
@@ -109,9 +131,21 @@ bool AudioEngine::begin(const DawState& initialState) {
     _masterVol = initialState.masterVol;
     _syncMode = initialState.syncMode;
 
-    // Configure Grove Port A G1 as low-idle digital PO-SYNC trigger output
+    // Configure Grove Port A G1 as low-idle digital PO-SYNC trigger output + hardware timers
     pinMode(PO_SYNC_GPIO_PIN, OUTPUT);
     digitalWrite(PO_SYNC_GPIO_PIN, LOW);
+
+    esp_timer_create_args_t riseArgs = {};
+    riseArgs.callback = &AudioEngine::syncRiseCb;
+    riseArgs.arg = this;
+    riseArgs.name = "po_rise";
+    esp_timer_create(&riseArgs, &_syncRiseTimer);
+
+    esp_timer_create_args_t fallArgs = {};
+    fallArgs.callback = &AudioEngine::syncFallCb;
+    fallArgs.arg = this;
+    fallArgs.name = "po_fall";
+    esp_timer_create(&fallArgs, &_syncFallTimer);
 
     configureSpeaker();
 
@@ -188,10 +222,11 @@ void AudioEngine::setTrackPatch(uint8_t track, EngineType engine, uint8_t patchI
     sendCmd(c);
 }
 
-void AudioEngine::setMelodicStep(uint8_t track, uint8_t step, const MelodicStep& st) {
+void AudioEngine::setMelodicStep(uint8_t track, uint8_t step, const MelodicStep& st, bool skipOnce) {
     AudioCmd c = {};
     c.type = CMD_SET_MELODIC_STEP;
-    c.paramA = track;
+    // Bit 7 of paramA carries the 1-shot Live REC flam-suppression flag
+    c.paramA = static_cast<uint8_t>((track & 0x7F) | (skipOnce ? 0x80 : 0x00));
     // Bit-pack [high byte = step (0..15) | low byte = MIDI note (0 = rest)]
     c.paramB = (static_cast<uint16_t>(step) << 8) | st.note;
     c.note = st.gate;   // Reuses `note` byte to carry gate length (1..4)
@@ -199,10 +234,11 @@ void AudioEngine::setMelodicStep(uint8_t track, uint8_t step, const MelodicStep&
     sendCmd(c);
 }
 
-void AudioEngine::setDrumStep(uint8_t step, uint8_t hitMask, uint8_t accentMask) {
+void AudioEngine::setDrumStep(uint8_t step, uint8_t hitMask, uint8_t accentMask, uint8_t skipLaneMask) {
     AudioCmd c = {};
     c.type = CMD_SET_DRUM_STEP;
     c.paramA = step;
+    c.note = skipLaneMask; // 1-shot Live REC flam-suppression lane mask
     // Bit-pack [high byte = 8-lane accent bitmask | low byte = 8-lane hit bitmask]
     c.paramB = (static_cast<uint16_t>(accentMask) << 8) | hitMask;
     sendCmd(c);
@@ -350,7 +386,10 @@ void AudioEngine::configureSynthTrack(uint8_t track, EngineType engine, uint8_t 
     _tracks[track].engine = engine;
     _tracks[track].patchIdx = patchIdx;
     resetTrackFilter(_tracks[track]);
+    _factoryFilter[track].valid = false;
+    _pendingFilterSnapshot[track] = true;
     _monoLastNote[track] = -1;
+    _seqSlideFromPrev[track] = false;
     _trackPortamento[track] = 0;
 
     // Silence any sounding sequencer or live note on this synth before swapping its patch
@@ -538,6 +577,7 @@ void AudioEngine::releaseSeqNote(uint8_t track) {
         }
         _seqActiveNote[track] = -1;
         _seqGateRemain[track] = 0;
+        _seqSlideFromPrev[track] = false;
     }
 }
 
@@ -598,6 +638,7 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
                 _seqActiveNote[t] = -1;
                 _monoLastNote[t] = -1;
                 _seqGateRemain[t] = 0;
+                _seqSlideFromPrev[t] = false;
             }
             break;
         }
@@ -609,13 +650,17 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
             break;
         }
         case CMD_SET_MELODIC_STEP: {
-            uint8_t tr = cmd.paramA;
+            uint8_t tr = static_cast<uint8_t>(cmd.paramA & 0x7F);
+            bool skipOnce = (cmd.paramA & 0x80) != 0;
             uint8_t step = static_cast<uint8_t>((cmd.paramB >> 8) & 0xFF);
             uint8_t note = static_cast<uint8_t>(cmd.paramB & 0xFF);
             if (tr < NUM_MELODIC_TRACKS && step < NUM_STEPS) {
                 _pattern.melodic[tr][step].note = note;
                 _pattern.melodic[tr][step].gate = cmd.note;
                 _pattern.melodic[tr][step].flags = cmd.synth;
+                if (skipOnce) {
+                    _recSkipMelodic[tr] |= static_cast<uint16_t>(1U << step);
+                }
             }
             break;
         }
@@ -624,6 +669,9 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
             if (step < NUM_STEPS) {
                 _pattern.drumMask[step] = static_cast<uint8_t>(cmd.paramB & 0xFF);
                 _pattern.drumAccent[step] = static_cast<uint8_t>((cmd.paramB >> 8) & 0xFF);
+                if (cmd.note != 0) {
+                    _recSkipDrum[step] |= cmd.note;
+                }
             }
             break;
         }
@@ -631,6 +679,7 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
             uint8_t tr = cmd.paramA;
             if (tr < NUM_MELODIC_TRACKS) {
                 releaseSeqNote(tr);
+                _recSkipMelodic[tr] = 0;
                 for (int s = 0; s < NUM_STEPS; ++s) {
                     _pattern.melodic[tr][s] = {0, 2, STEP_NONE};
                 }
@@ -641,12 +690,14 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
                     for (int s = 0; s < NUM_STEPS; ++s) {
                         _pattern.drumMask[s] &= ~bit;
                         _pattern.drumAccent[s] &= ~bit;
+                        _recSkipDrum[s] &= ~bit;
                     }
                 } else {
                     // `drumLane == 0xFF`: wipe all 8 drum lanes on every step
                     for (int s = 0; s < NUM_STEPS; ++s) {
                         _pattern.drumMask[s] = 0;
                         _pattern.drumAccent[s] = 0;
+                        _recSkipDrum[s] = 0;
                     }
                 }
             }
@@ -684,14 +735,19 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
             if (wantPlay == _playing) break;
             _playing = wantPlay;
             _telemetry.playing = _playing;
+            memset(_recSkipMelodic, 0, sizeof(_recSkipMelodic));
+            memset(_recSkipDrum, 0, sizeof(_recSkipDrum));
             if (_playing) {
                 _currentStep = 0;
                 _sampleAccum = 0.0;
-                _telemetry.stepFrac = 0;
+                _telemetry.stepPos = packStepPos(0, 0);
+                for (uint8_t t = 0; t < NUM_MELODIC_TRACKS; ++t) {
+                    _seqSlideFromPrev[t] = false;
+                }
                 triggerStep(0);
             } else {
                 clearSyncPulse();
-                _telemetry.stepFrac = 0;
+                _telemetry.stepPos = packStepPos(_currentStep, 0);
                 for (uint8_t t = 0; t < NUM_MELODIC_TRACKS; ++t) {
                     releaseSeqNote(t);
                 }
@@ -704,7 +760,9 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
             _telemetry.playing = false;
             _currentStep = 0;
             _sampleAccum = 0.0;
-            _telemetry.stepFrac = 0;
+            _telemetry.stepPos = packStepPos(0, 0);
+            memset(_recSkipMelodic, 0, sizeof(_recSkipMelodic));
+            memset(_recSkipDrum, 0, sizeof(_recSkipDrum));
             clearSyncPulse();
             for (uint8_t t = 0; t < NUM_MELODIC_TRACKS; ++t) {
                 releaseSeqNote(t);
@@ -753,6 +811,10 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
                     }
                     break;
                 }
+                case PARAM_FILTER_RESET:
+                    resetTrackFilter(tr);
+                    restoreFactoryFilter(cmd.paramA);
+                    break;
                 default:
                     break;
             }
@@ -788,26 +850,44 @@ double AudioEngine::stepDurationSamples(uint8_t step) const {
  * @brief Triggers all melodic notes, drum hits, and PO-SYNC clock pulses scheduled on `step` (0..15).
  */
 void AudioEngine::triggerStep(uint8_t step) {
-    _telemetry.currentStep = step;
+    _telemetry.stepPos = packStepPos(step, 0);
     const double stepSamples = stepDurationSamples(step);
 
     // -------------------------------------------------------------------------
-    // Melodic Tracks 0..2 (LEAD, BASS, KEYS)
+    // Melodic Tracks 0..2 (LEAD, BASS, KEYS) — TB-303 slide convention
     // -------------------------------------------------------------------------
+    // `STEP_SLIDE` on step N ties & glides FROM step N INTO step N+1:
+    //   - `slideOut` = this step holds 105% gate and flags `_seqSlideFromPrev[t] = true`.
+    //   - `glideIn`  = previous step had `STEP_SLIDE` AND is still sounding (`prevNote >= 0`).
     for (uint8_t t = 0; t < NUM_MELODIC_TRACKS; ++t) {
-        if (_tracks[t].muted) continue;
+        uint16_t stepBit = static_cast<uint16_t>(1U << step);
+        if (_recSkipMelodic[t] & stepBit) {
+            // Live REC rounded forward: note already sounded live a few ms ago — skip duplicate attack once
+            _recSkipMelodic[t] &= ~stepBit;
+            _seqSlideFromPrev[t] = false;
+            continue;
+        }
+        if (_tracks[t].muted) {
+            _seqSlideFromPrev[t] = false;
+            continue;
+        }
 
         const MelodicStep& st = _pattern.melodic[t][step];
-        if (st.note == 0) continue; // Rest step (let any prior note finish its own gate naturally)
+        if (st.note == 0) {
+            _seqSlideFromPrev[t] = false;
+            continue; // Rest step (let any prior note finish its own gate naturally)
+        }
 
-        bool accent = (st.flags & STEP_ACCENT) != 0;
-        bool slide  = (st.flags & STEP_SLIDE) != 0;
+        bool accent   = (st.flags & STEP_ACCENT) != 0;
+        bool slideOut = (st.flags & STEP_SLIDE) != 0;
         int8_t prevNote = _seqActiveNote[t];
+        bool glideIn  = _seqSlideFromPrev[t] && (prevNote >= 0);
         uint8_t voices = voicesForTrack(t);
         uint8_t synthCh = synthChannelForTrack(t);
 
-        // AMY portamento glide on slide steps (65 ms), 0 ms on normal steps (see kUseAmyPortamento)
-        uint16_t wantPortamento = (kUseAmyPortamento && slide) ? 65 : 0;
+        // Safe AMY portamento glide: only enabled on 1-voice tracks when gliding from an
+        // already-sounding note (guarantees AMY's `last_logfreq` was initialized by the prior note!).
+        uint16_t wantPortamento = (glideIn && voices == 1) ? MONO_SLIDE_PORTAMENTO_MS : 0;
         if (_trackPortamento[t] != wantPortamento) {
             amy_event p = amy_default_event();
             p.synth = synthCh;
@@ -816,8 +896,8 @@ void AudioEngine::triggerStep(uint8_t step) {
             _trackPortamento[t] = wantPortamento;
         }
 
-        // Normal step: release the previous note BEFORE attacking the new one (clean separation)
-        if (!slide && prevNote >= 0) {
+        // Non-gliding step: release previous note BEFORE attacking the new one (clean separation)
+        if (!glideIn && prevNote >= 0) {
             releaseSeqNote(t);
         }
 
@@ -832,11 +912,10 @@ void AudioEngine::triggerStep(uint8_t step) {
             _monoLastNote[t] = static_cast<int8_t>(st.note);
         }
 
-        // Slide/Legato step on POLYPHONIC tracks (voices > 1):
-        // Fire the new note FIRST, then release the previous voice for overlap.
-        // IMPORTANT: On 1-voice tracks (T2 BASS), AMY ignores note pitch on note-off and kills
-        // the single active voice—so we MUST NOT send a trailing note-off for `prevNote`!
-        if (slide && voices > 1 && prevNote >= 0 && prevNote != static_cast<int8_t>(st.note)) {
+        // Legato overlap on POLYPHONIC tracks (voices > 1): fire new note FIRST, then release prev.
+        // On 1-voice tracks (T2 BASS), AMY steals the single voice automatically; sending a
+        // trailing note-off for `prevNote` would kill the newly triggered gliding bass note!
+        if (glideIn && voices > 1 && prevNote >= 0 && prevNote != static_cast<int8_t>(st.note)) {
             amy_event off = amy_default_event();
             off.synth = synthCh;
             off.midi_note = static_cast<uint8_t>(prevNote);
@@ -845,10 +924,11 @@ void AudioEngine::triggerStep(uint8_t step) {
         }
 
         // Schedule note-off countdown in samples:
-        //   - Slide: 105% of step length (overlaps slightly into the next step)
+        //   - `slideOut`: 105% of step length so this note is still active when the next step arrives
         //   - Gate 1..4: 24%, 48%, 72%, or 96% of step length
         _seqActiveNote[t] = static_cast<int8_t>(st.note);
-        float gateFrac = slide ? 1.05f : (0.24f * static_cast<float>(st.gate < 1 ? 1 : (st.gate > 4 ? 4 : st.gate)));
+        _seqSlideFromPrev[t] = slideOut;
+        float gateFrac = slideOut ? 1.05f : (0.24f * static_cast<float>(st.gate < 1 ? 1 : (st.gate > 4 ? 4 : st.gate)));
         _seqGateRemain[t] = static_cast<int32_t>(stepSamples * gateFrac);
         _telemetry.trackPulse[t] = accent ? 255 : 200;
     }
@@ -856,8 +936,10 @@ void AudioEngine::triggerStep(uint8_t step) {
     // -------------------------------------------------------------------------
     // Drum Track 3 (808 GM Kit on AMY Synth 10)
     // -------------------------------------------------------------------------
+    uint8_t drumSkipMask = _recSkipDrum[step];
+    _recSkipDrum[step] = 0;
     if (!_tracks[DRUM_TRACK].muted) {
-        uint8_t hits = _pattern.drumMask[step];
+        uint8_t hits = static_cast<uint8_t>(_pattern.drumMask[step] & ~drumSkipMask);
         uint8_t accs = _pattern.drumAccent[step];
         if (hits != 0) {
             bool anyAccent = false;
@@ -882,30 +964,21 @@ void AudioEngine::triggerStep(uint8_t step) {
     // -------------------------------------------------------------------------
     // Grove G1 PO-SYNC Trigger (Pocket Operator / Korg Volca 2 PPQN standard)
     // -------------------------------------------------------------------------
-    // 2 Pulses Per Quarter Note = 1 pulse every 2 sixteenth-note steps (even steps: 0, 2, ..., 14).
-    // Held HIGH for 1 audio block (~2.9 ms) on Grove Port A GPIO G1 (3.3V -> resistor divider -> TRS).
-    if ((_syncMode == SYNC_PO_G1) && ((step & 1) == 0)) {
-        digitalWrite(PO_SYNC_GPIO_PIN, HIGH);
-        _syncPulseBlocks = 1;
-        _telemetry.syncPulseHigh = true;
+    // Delayed by `SYNC_AUDIO_LATENCY_US` (~12 ms) via hardware `esp_timer` to line up with the
+    // speaker/jack DMA audio, then held HIGH for an exact jitter-free `2.50 ms`.
+    if ((_syncMode == SYNC_PO_G1) && ((step & 1) == 0) && _syncRiseTimer) {
+        esp_timer_stop(_syncRiseTimer);
+        esp_timer_start_once(_syncRiseTimer, SYNC_AUDIO_LATENCY_US);
     }
 }
 
 /**
- * @brief Advances the sequencer clock, Grove G1 sync pulse, and melodic note gates by one block.
+ * @brief Advances the sequencer clock and melodic note gates by one block (`128` frames).
  *
- * Called once per AMY block (`samplesRendered = AMY_BLOCK_SIZE = 128`, ~2.902 ms).
- * Subtracting `curLen` preserves fractional remainder so tempo never drifts long-term.
- * Publishes `stepFrac` (0..255) so Core 1's Live REC rounds hits to the nearest 16th-note step.
+ * Publishes `(currentStep, stepFrac)` atomically via `packStepPos()` so Core 1's Live REC
+ * can never suffer a torn read across a step boundary.
  */
 void AudioEngine::advanceSequencer(uint32_t samplesRendered) {
-    // End previous block's Grove G1 sync pulse after ~2.9 ms (1 block)
-    if (_syncPulseBlocks > 0) {
-        if (--_syncPulseBlocks == 0) {
-            clearSyncPulse();
-        }
-    }
-
     if (!_playing) return;
 
     // 1. Count down melodic note gates and send note-off as soon as a gate expires
@@ -928,11 +1001,44 @@ void AudioEngine::advanceSequencer(uint32_t samplesRendered) {
         curLen = stepDurationSamples(_currentStep);
     }
 
-    // 3. Publish normalized position within current step (0..255) for nearest-step Live REC
+    // 3. Publish atomic `(currentStep << 8) | stepFrac` for tear-free nearest-step Live REC
     int frac = static_cast<int>((_sampleAccum * 255.0) / curLen);
     if (frac < 0) frac = 0;
     if (frac > 255) frac = 255;
-    _telemetry.stepFrac = static_cast<uint8_t>(frac);
+    _telemetry.stepPos = packStepPos(_currentStep, static_cast<uint8_t>(frac));
+}
+
+void AudioEngine::snapshotFactoryFilter(uint8_t track) {
+    if (track >= NUM_MELODIC_TRACKS) return;
+    amy_event osc0 = amy_default_event();
+    yield_synth_events(synthChannelForTrack(track), &osc0, false, reinterpret_cast<void*>(1));
+
+    // Note: AMY's `AMY_IS_SET()` macro uses C11 `_Generic`, so in C++ we test the exact
+    // unset sentinels directly (`UINT8_MAX` for uint8_t, `isnan()` for float).
+    FactoryFilter& ff = _factoryFilter[track];
+    ff.filterType = (osc0.filter_type != UINT8_MAX) ? osc0.filter_type : FILTER_NONE;
+    ff.hasFreq    = !isnan(osc0.filter_freq_coefs[0]);
+    ff.freqHz     = ff.hasFreq ? osc0.filter_freq_coefs[0] : 0.0f;
+    ff.resonance  = !isnan(osc0.resonance) ? osc0.resonance : 0.7f;
+    ff.valid      = true;
+    _pendingFilterSnapshot[track] = false;
+}
+
+void AudioEngine::restoreFactoryFilter(uint8_t track) {
+    if (track >= NUM_MELODIC_TRACKS) return;
+    const FactoryFilter& ff = _factoryFilter[track];
+    if (!ff.valid) return;
+
+    // Restores osc 0's exact factory filter settings in ~10 us (zero patch reload, zero dropout!)
+    amy_event e = amy_default_event();
+    e.synth = synthChannelForTrack(track);
+    e.osc = 0;
+    e.filter_type = ff.filterType;
+    if (ff.hasFreq) {
+        e.filter_freq_coefs[0] = ff.freqHz;
+    }
+    e.resonance = ff.resonance;
+    amy_add_event(&e);
 }
 
 
@@ -1005,6 +1111,13 @@ void AudioEngine::audioTaskLoop() {
         uint32_t t0 = micros();
         int16_t* rendered = amy_update();
         uint32_t dt = micros() - t0;
+
+        // Snapshot any newly-loaded patch's factory osc 0 filter now that its deltas have settled
+        for (uint8_t t = 0; t < NUM_MELODIC_TRACKS; ++t) {
+            if (_pendingFilterSnapshot[t]) {
+                snapshotFactoryFilter(t);
+            }
+        }
 
         // Peak-hold with smooth exponential decay for readable DSP CPU load on GUI:
         // spikes jump up instantly, then decay smoothly (~15/16 per block).

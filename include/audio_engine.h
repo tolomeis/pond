@@ -15,6 +15,7 @@
 #pragma once
 
 #include "daw_types.h"
+#include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 #include <freertos/task.h>
@@ -57,11 +58,17 @@ public:
     /** @brief Switches a melodic track's synth engine (Juno/DX7/Piano) and preset index. */
     void setTrackPatch(uint8_t track, EngineType engine, uint8_t patchIdx);
 
-    /** @brief Updates a single 16th-note step in a melodic track's pattern on Core 0. */
-    void setMelodicStep(uint8_t track, uint8_t step, const MelodicStep& st);
+    /**
+     * @brief Updates a single 16th-note step in a melodic track's pattern on Core 0.
+     * @param skipOnce If true (Live REC rounded forward), suppresses re-triggering this step once to prevent flams.
+     */
+    void setMelodicStep(uint8_t track, uint8_t step, const MelodicStep& st, bool skipOnce = false);
 
-    /** @brief Updates the 8-lane hit and accent bitmasks for one drum step (0..15). */
-    void setDrumStep(uint8_t step, uint8_t hitMask, uint8_t accentMask);
+    /**
+     * @brief Updates the 8-lane hit and accent bitmasks for one drum step (0..15).
+     * @param skipLaneMask Bitmask of lanes recorded ahead of the beat to skip once on the upcoming step.
+     */
+    void setDrumStep(uint8_t step, uint8_t hitMask, uint8_t accentMask, uint8_t skipLaneMask = 0);
 
     /**
      * @brief Clears all 16 steps of a track.
@@ -109,13 +116,19 @@ private:
     /** @brief Static FreeRTOS task trampoline that casts `arg` back to `AudioEngine*`. */
     static void audioTaskEntry(void* arg);
 
+    /** @brief `esp_timer` callback: drives Grove G1 HIGH after audio buffer delay and arms the 2.5 ms fall timer. */
+    static void syncRiseCb(void* arg);
+
+    /** @brief `esp_timer` callback: drives Grove G1 LOW exactly 2.5 ms after the rising edge. */
+    static void syncFallCb(void* arg);
+
     /** @brief Infinite Core 0 audio loop: drain commands -> step sequencer -> render AMY -> push I2S. */
     void audioTaskLoop();
 
-    /** @brief Configures the Cardputer ADV's ES8311 mono DAC + I2S1 DMA stream (pinned to Core 0). */
+    /** @brief Configures the Cardputer ADV's ES8311 mono DAC + I2S1 DMA stream (pinned to Core 1). */
     void configureSpeaker();
 
-    /** @brief Drives the Grove G1 PO-SYNC trigger pin LOW and updates telemetry. */
+    /** @brief Stops pending sync timers, drives Grove G1 LOW, and clears telemetry pulse state. */
     void clearSyncPulse();
 
     /** @brief Initializes AMY inside the Core 0 task, loads the 808 kit + 3 synth tracks, and plays the boot chime. */
@@ -126,6 +139,12 @@ private:
 
     /** @brief Configures AMY synth channel (1..3) with voice count and patch number for a melodic track. */
     void configureSynthTrack(uint8_t track, EngineType engine, uint8_t patchIdx);
+
+    /** @brief Captures osc 0's factory filter state right after a patch settles in `amy_update()`. */
+    void snapshotFactoryFilter(uint8_t track);
+
+    /** @brief Restores osc 0's snapshotted factory filter state immediately (0 ms dropout, no patch reload). */
+    void restoreFactoryFilter(uint8_t track);
 
     /** @brief Sends `_tracks[track]`'s live filter type, cutoff Hz, and Q resonance to AMY osc 0. */
     void applyTrackFilter(uint8_t track);
@@ -151,26 +170,47 @@ private:
     /** @brief Computes exact length of `step` in audio frames (samples), applying `_bpm` and `_swingPct`. */
     double stepDurationSamples(uint8_t step) const;
 
-    QueueHandle_t _cmdQueue = nullptr;   ///< FreeRTOS FIFO queue carrying `AudioCmd` from Core 1 -> Core 0.
-    TaskHandle_t _taskHandle = nullptr;  ///< Handle to the pinned Core 0 `PondAudio` FreeRTOS task.
-    AudioTelemetry _telemetry = {};      ///< Shared volatile telemetry written by Core 0, read by Core 1.
+    /** @brief Snapshot of a track's factory osc 0 filter settings for zero-dropout `Shift+x` reset. */
+    struct FactoryFilter {
+        uint8_t filterType = 0;
+        float freqHz = 0.0f;
+        float resonance = 0.7f;
+        bool hasFreq = false;
+        bool valid = false;
+    };
+
+    // Grove G1 PO-SYNC timing constants (aligned to M5Speaker's ~12 ms DMA/queue pipeline)
+    static constexpr uint64_t SYNC_AUDIO_LATENCY_US = 12000ULL; ///< Delays rising edge to match heard audio.
+    static constexpr uint64_t SYNC_PULSE_WIDTH_US   = 2500ULL;  ///< Exact 2.50 ms trigger width (zero jitter).
+
+    QueueHandle_t _cmdQueue = nullptr;     ///< FreeRTOS FIFO queue carrying `AudioCmd` from Core 1 -> Core 0.
+    TaskHandle_t _taskHandle = nullptr;    ///< Handle to the pinned Core 0 `PondAudio` FreeRTOS task.
+    esp_timer_handle_t _syncRiseTimer = nullptr; ///< Delays G1 rising edge by `SYNC_AUDIO_LATENCY_US`.
+    esp_timer_handle_t _syncFallTimer = nullptr; ///< Ends G1 pulse exactly `SYNC_PULSE_WIDTH_US` later.
+    AudioTelemetry _telemetry = {};        ///< Shared volatile telemetry written by Core 0, read by Core 1.
 
     // Core 0 owned playback state (mutated exclusively inside PondAudio task)
-    TrackConfig _tracks[NUM_TRACKS];     ///< Core 0 mirror of each track's engine, patch, mute, and volume.
-    Pattern _pattern;                    ///< Core 0 mirror of the active 16-step melodic + drum pattern.
-    uint16_t _bpm = 120;                 ///< Current sequencer tempo in beats per minute.
-    uint8_t _swingPct = 50;              ///< Swing ratio (50 = straight 50/50, 66 = triplet swing).
-    float _masterVol = 0.80f;            ///< Hardware codec volume [0.0, 1.0].
-    SyncMode _syncMode = SYNC_OFF;       ///< External Grove G1 PO-SYNC mode (Off / G1).
-    bool _playing = false;               ///< True while the 16-step sequencer transport is running.
-    uint8_t _syncPulseBlocks = 0;        ///< Remaining 2.9 ms blocks to keep Grove G1 HIGH.
+    TrackConfig _tracks[NUM_TRACKS];       ///< Core 0 mirror of each track's engine, patch, mute, and volume.
+    FactoryFilter _factoryFilter[NUM_MELODIC_TRACKS];           ///< Factory osc 0 filter state per melodic track.
+    bool _pendingFilterSnapshot[NUM_MELODIC_TRACKS] = {false, false, false}; ///< Capture after next `amy_update()`.
+    Pattern _pattern;                      ///< Core 0 mirror of the active 16-step melodic + drum pattern.
+    uint16_t _bpm = 120;                   ///< Current sequencer tempo in beats per minute.
+    uint8_t _swingPct = 50;                ///< Swing ratio (50 = straight 50/50, 66 = triplet swing).
+    float _masterVol = 0.80f;              ///< Hardware codec volume [0.0, 1.0].
+    volatile SyncMode _syncMode = SYNC_OFF;///< External Grove G1 PO-SYNC mode (read by `esp_timer` callback).
+    volatile bool _playing = false;        ///< True while the 16-step sequencer transport is running.
 
-    uint8_t _currentStep = 0;            ///< Currently playing sequencer step (0..15).
-    double _sampleAccum = 0.0;           ///< Fractional audio-frame accumulator for drift-free step timing.
+    uint8_t _currentStep = 0;              ///< Currently playing sequencer step (0..15).
+    double _sampleAccum = 0.0;             ///< Fractional audio-frame accumulator for drift-free step timing.
     int8_t _seqActiveNote[NUM_MELODIC_TRACKS] = {-1, -1, -1};  ///< Currently sounding sequencer note per track (-1 = none).
     int8_t _monoLastNote[NUM_MELODIC_TRACKS]  = {-1, -1, -1};  ///< Last note-on pitch (protects 1-voice synths from stale note-offs).
     int32_t _seqGateRemain[NUM_MELODIC_TRACKS] = {0, 0, 0};    ///< Samples left until `_seqActiveNote[t]` is released.
+    bool _seqSlideFromPrev[NUM_MELODIC_TRACKS] = {false, false, false}; ///< TB-303 slide: true if previous step had `STEP_SLIDE`.
     uint16_t _trackPortamento[NUM_MELODIC_TRACKS] = {0, 0, 0}; ///< Cached AMY `portamento_ms` per melodic track.
+
+    // 1-shot Live REC flam-suppression masks (set when a live hit rounds forward to the next step)
+    uint16_t _recSkipMelodic[NUM_MELODIC_TRACKS] = {0, 0, 0};  ///< Bit `step` skips melodic track `t` once.
+    uint8_t _recSkipDrum[NUM_STEPS] = {0};                     ///< Bit `lane` skips drum lane on `step` once.
 
     // Triple-buffered mono PCM ring for zero-race handoff to M5Speaker.
     // M5Speaker.playRaw() queues a pointer to our buffer asynchronously (up to 2 queued buffers),

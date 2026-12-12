@@ -98,7 +98,7 @@ enum EngineType : uint8_t {
 enum StepFlags : uint8_t {
     STEP_NONE   = 0x00,
     STEP_ACCENT = 0x01,  // Boosts note velocity for punchier emphasis
-    STEP_SLIDE  = 0x02   // Overlaps note-off after next note-on (legato/slide feel)
+    STEP_SLIDE  = 0x02   // TB-303 style: ties & glides FROM this step INTO the next step
 };
 
 /** @brief One 16th-note cell in a melodic track (T1..T3). */
@@ -150,6 +150,7 @@ enum SynthParam : uint8_t {
     PARAM_CUTOFF = 0,     ///< Normalized 0.0..1.0 -> log-mapped 80..12000 Hz
     PARAM_RESONANCE,      ///< Normalized 0.0..1.0 -> mapped to safe AMY Q 0.7..10.0
     PARAM_FILTER_TYPE,    ///< FilterType enum index (0..FLT_COUNT-1)
+    PARAM_FILTER_RESET,   ///< Restores osc 0 factory filter snapshot without reloading patch
     PARAM_COUNT
 };
 
@@ -231,14 +232,28 @@ struct AudioTelemetry {
     volatile float peakR;                  // Right VU peak (0.0..1.0), decays smoothly
     volatile uint32_t renderUs;            // Peak-held AMY block render duration (microseconds)
     volatile uint32_t blockUs;             // Real-time budget per audio block (~2902 us at 128s)
-    volatile uint8_t currentStep;          // Active sequencer playhead (0..15)
-    volatile uint8_t stepFrac;             // Progress within current step (0..255) for nearest-step Live REC
+    volatile uint16_t stepPos;             // Atomic packed (currentStep << 8) | stepFrac (0..255)
     volatile bool playing;                 // Single source of truth for sequencer transport state
     volatile bool syncPulseHigh;           // True while Grove G1 PO-SYNC trigger pulse is high
     volatile uint8_t trackPulse[NUM_TRACKS]; // Per-track activity LED brightness (0..255)
     volatile uint32_t freeHeapBytes;       // Snapshot of remaining internal SRAM after AMY boot
     volatile uint8_t bootStage;            // Core 0 startup milestone (0..5)
 };
+
+/** @brief Packs `(step, frac)` into a single 16-bit word for atomic cross-core reads. */
+inline uint16_t packStepPos(uint8_t step, uint8_t frac) {
+    return static_cast<uint16_t>((static_cast<uint16_t>(step) << 8) | frac);
+}
+
+/** @brief Atomically extracts the current step (0..15) from `AudioTelemetry::stepPos`. */
+inline uint8_t telemetryStep(const AudioTelemetry& t) {
+    return static_cast<uint8_t>(t.stepPos >> 8);
+}
+
+/** @brief Atomically extracts intra-step progress (0..255) from `AudioTelemetry::stepPos`. */
+inline uint8_t telemetryStepFrac(const AudioTelemetry& t) {
+    return static_cast<uint8_t>(t.stepPos & 0xFF);
+}
 
 /** @brief Full UI, cursor, and editing state owned exclusively by Core 1. */
 struct DawState {
@@ -296,12 +311,13 @@ inline void initDefaultDawState(DawState& s) {
         s.pattern.drumAccent[i] = 0;
     }
 
-    // T1 LEAD: Eerie Radiophonic sci-fi melody in E minor (B4 -> C5 -> B4 -> A4 -> G4 -> E4)
-    s.pattern.melodic[0][0]  = {71, 4, STEP_ACCENT | STEP_SLIDE}; // B4
-    s.pattern.melodic[0][3]  = {72, 2, STEP_SLIDE};               // C5
+    // T1 LEAD: Eerie Radiophonic sci-fi melody in E minor (B4 -> C5 glide-> B4 -> A4 -> G4 -> E4)
+    // TB-303 slide convention: STEP_SLIDE on step N ties & glides FROM step N INTO step N+1.
+    s.pattern.melodic[0][0]  = {71, 4, STEP_ACCENT};              // B4
+    s.pattern.melodic[0][3]  = {72, 2, STEP_SLIDE};               // C5 -> glides into B4@4
     s.pattern.melodic[0][4]  = {71, 4, STEP_ACCENT};              // B4
-    s.pattern.melodic[0][8]  = {69, 3, STEP_SLIDE};               // A4
-    s.pattern.melodic[0][10] = {67, 2, STEP_SLIDE};               // G4
+    s.pattern.melodic[0][8]  = {69, 3, STEP_NONE};                // A4
+    s.pattern.melodic[0][10] = {67, 2, STEP_NONE};                // G4
     s.pattern.melodic[0][12] = {64, 4, STEP_ACCENT};              // E4
 
     // T2 BASS: Iconic galloping E-minor Radiophonic ostinato (E2-E2-E2 ... G2-E2-D2)
@@ -317,7 +333,7 @@ inline void initDefaultDawState(DawState& s) {
             s.pattern.melodic[1][i].gate = (i % 4 == 0) ? 3 : 2;
             uint8_t fl = STEP_NONE;
             if (i % 4 == 0) fl |= STEP_ACCENT;
-            if (i == 11 || i == 15) fl |= STEP_SLIDE;
+            if (i == 10 || i == 14) fl |= STEP_SLIDE; // Glide 10->11 (E2->G2) and 14->15 (D2->E2)
             s.pattern.melodic[1][i].flags = fl;
         }
     }

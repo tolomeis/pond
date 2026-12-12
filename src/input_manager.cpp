@@ -393,13 +393,18 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
                         audio.noteOn(state.activeTrack, static_cast<uint8_t>(midi), 0.85f);
                         state.dirty = true;
 
-                        // Nearest-step quantized Live Recording: hits past the halfway point of
-                        // the current step (`stepFrac >= 128`) round forward to the upcoming step.
+                        // Nearest-step quantized Live Recording (atomic 16-bit read of stepPos):
+                        // Hits past halfway (`frac >= 128`) round forward to the upcoming step AND
+                        // pass `skipOnce` so the sequencer does not double-trigger (flam) a few ms later.
                         const auto& tel = audio.telemetry();
                         if (state.liveRec && tel.playing) {
-                            uint8_t stp = (tel.stepFrac >= 128)
-                                ? static_cast<uint8_t>((tel.currentStep + 1) % NUM_STEPS)
-                                : tel.currentStep;
+                            uint16_t sp = tel.stepPos; // Single atomic 16-bit read (no torn step/frac)
+                            uint8_t curStp = static_cast<uint8_t>(sp >> 8);
+                            uint8_t frac   = static_cast<uint8_t>(sp & 0xFF);
+                            bool roundNext = (frac >= 128);
+                            uint8_t stp = roundNext
+                                ? static_cast<uint8_t>((curStp + 1) % NUM_STEPS)
+                                : curStp;
                             if (state.activeTrack < NUM_MELODIC_TRACKS) {
                                 MelodicStep ms = {
                                     static_cast<uint8_t>(midi),
@@ -407,12 +412,14 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
                                     ks.shift ? STEP_ACCENT : STEP_NONE
                                 };
                                 state.pattern.melodic[state.activeTrack][stp] = ms;
-                                audio.setMelodicStep(state.activeTrack, stp, ms);
+                                audio.setMelodicStep(state.activeTrack, stp, ms, roundNext);
                             } else if (drumLane >= 0) {
                                 uint8_t bit = static_cast<uint8_t>(1U << drumLane);
                                 state.pattern.drumMask[stp] |= bit;
                                 if (ks.shift) state.pattern.drumAccent[stp] |= bit;
-                                audio.setDrumStep(stp, state.pattern.drumMask[stp], state.pattern.drumAccent[stp]);
+                                audio.setDrumStep(stp, state.pattern.drumMask[stp],
+                                                  state.pattern.drumAccent[stp],
+                                                  roundNext ? bit : 0);
                             }
                         }
                     }
@@ -676,12 +683,12 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
                 snprintf(msg, sizeof(msg), "T%u RES Q%.1f", trIdx + 1, resonanceNormToQ(tr.resonance));
                 showToast(state, msg, 700);
             }
-            // x: Cycle Filter Type (Shift+x resets back to authentic factory patch filter!)
+            // x: Cycle Filter Type (Shift+x restores snapshotted factory filter with 0 ms dropout!)
             if (charJustPressed('x')) {
                 state.activeTrack = trIdx;
                 if (ks.shift) {
                     resetTrackFilter(tr);
-                    audio.setTrackPatch(trIdx, tr.engine, tr.patchIdx);
+                    audio.setSynthParam(trIdx, PARAM_FILTER_RESET, 0.0f);
                     showToast(state, "FILTER: FACTORY", 800);
                 } else {
                     tr.filterType = static_cast<FilterType>((tr.filterType + 1) % FLT_COUNT);
