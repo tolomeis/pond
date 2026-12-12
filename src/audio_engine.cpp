@@ -9,11 +9,11 @@
  *      "empty" sentinels), set only the fields you want to change (e.g., `synth`, `midi_note`,
  *      `velocity`), and submit it via `amy_add_event(&e)`. AMY renders those events into PCM
  *      samples the next time `amy_update()` is called.
- *   2. Sample-accurate timing: Instead of `millis()` (which jitters by ±5 ms), the sequencer
- *      counts exact audio frames rendered (`AMY_BLOCK_SIZE = 128` frames = 2.902 ms at 44.1 kHz).
- *      Because every step length is calculated in frames as a `double`, tempo never drifts.
- *   3. Lock-free Core 1 -> Core 0 messaging: Core 1 calls helper methods like `noteOn()` or
- *      `setOutputMode()`, which push an `AudioCmd` struct into FreeRTOS queue `_cmdQueue`.
+ *   2. Drift-free block-quantized timing: Instead of `millis()`, the sequencer counts exact
+ *      audio frames rendered (`AMY_BLOCK_SIZE = 128` frames = 2.902 ms at 44.1 kHz). Step
+ *      triggers fire on 2.9 ms block boundaries with zero long-term tempo drift.
+ *   3. Non-blocking Core 1 -> Core 0 messaging: Core 1 calls helpers like `noteOn()` or
+ *      `setSynthParam()`, pushing an `AudioCmd` into FreeRTOS queue `_cmdQueue`.
  *      At the top of every 2.9 ms block, Core 0 drains `_cmdQueue` via `applyCmd()`.
  */
 
@@ -24,6 +24,15 @@
 #include <string.h>
 
 namespace pond {
+
+/**
+ * @brief Disabled: AMY (1.2.224) never initializes `mod_synthinfo::last_logfreq` in `reset_modosc()`,
+ *        and its note-on history reset is commented out (`amy.c` ~2271). Enabling `portamento_ms`
+ *        before a voice has sounded makes it glide from uninitialized heap memory (NaN/huge pitch):
+ *        noise, DSP overload, then a permanently silent voice. Re-enable only once that is fixed
+ *        upstream or every voice is primed with a silent note after each patch load.
+ */
+static constexpr bool kUseAmyPortamento = false;
 
 /**
  * @brief Default musical balance (base velocity) for each of the 8 drum lanes on Track 4.
@@ -43,20 +52,18 @@ static const float DRUM_BASE_VEL[NUM_DRUM_LANES] = {
 };
 
 /**
- * @brief Configures (or reconfigures) the Cardputer ADV's ES8311 DAC & I2S1 DMA stream.
+ * @brief Configures the Cardputer ADV's ES8311 mono DAC & I2S1 DMA stream.
  *
  * Hardware pinout on M5Stack Cardputer ADV (`board_M5CardputerADV = 25`):
  *   - I2S1 BCK = GPIO 41, WS (LRCLK) = GPIO 43, DOUT = GPIO 42 (MCLK unused).
- *   - M5Cardputer.Speaker automatically manages the ES8311 I2C codec (addr 0x18).
- *
- * Notice `dma_buf_len = AMY_BLOCK_SIZE (128)` and `dma_buf_count = 3`:
- *   3 * 128 / 44100 Hz = ~8.7 ms total audio latency (5x faster than M5Speaker's 8x256 default).
- *
- * Switching between mono and stereo requires `end()` + `begin()` on `M5Speaker`, which briefly
- * resets the DMA peripheral. Switching between `OUT_STEREO` and `OUT_PO_SYNC` does NOT call
- * this function because both use 2-channel stereo I2S—making that switch completely click-free!
+ *   - ES8311 (I2C addr 0x18) is a single-DAC mono codec feeding both the speaker amp and 3.5 mm jack,
+ *     so we always stream lean 1-channel mono DMA (256 bytes/block).
+ *   - `task_pinned_core = 1`: M5Speaker's mixer/DMA feeder task must NOT share Core 0 with `PondAudio`.
+ *     At equal priority (2) FreeRTOS never preempts the AMY render loop for it, so once the sequencer
+ *     loads Core 0 the DMA ring runs dry (noise, then stall). On Core 1 its priority 2 still
+ *     outranks Arduino `loop()` (priority 1), so UI work can never starve audio output.
  */
-void AudioEngine::configureSpeaker(bool mono) {
+void AudioEngine::configureSpeaker() {
     if (M5Cardputer.Speaker.isRunning()) {
         M5Cardputer.Speaker.end();
     }
@@ -67,9 +74,9 @@ void AudioEngine::configureSpeaker(bool mono) {
     spk.pin_mck = I2S_PIN_NO_CHANGE;
     spk.i2s_port = I2S_NUM_1;
     spk.sample_rate = AMY_SAMPLE_RATE;
-    spk.stereo = !mono;
-    spk.magnification = 16; // M5Speaker internal mixer gain scaling (default 16 = unity)
-    // Ultra-low-latency 3x128 DMA (~8.7 ms at 44.1 kHz)
+    spk.stereo = false;         // ES8311 has a single mono DAC
+    spk.magnification = 16;     // M5Speaker internal mixer gain scaling (default 16 = unity)
+    spk.task_pinned_core = 1;   // Keep M5Speaker's mixer OFF the AMY render core (see above)
     spk.dma_buf_len = AMY_BLOCK_SIZE;
     spk.dma_buf_count = 3;
     M5Cardputer.Speaker.config(spk);
@@ -77,6 +84,12 @@ void AudioEngine::configureSpeaker(bool mono) {
     M5Cardputer.Speaker.setVolume(static_cast<uint8_t>(_masterVol * 255.0f));
     M5Cardputer.Speaker.setAllChannelVolume(255);
     M5Cardputer.Speaker.setChannelVolume(0, 255);
+}
+
+void AudioEngine::clearSyncPulse() {
+    _syncPulseBlocks = 0;
+    _telemetry.syncPulseHigh = false;
+    digitalWrite(PO_SYNC_GPIO_PIN, LOW);
 }
 
 /**
@@ -94,17 +107,20 @@ bool AudioEngine::begin(const DawState& initialState) {
     _bpm = initialState.bpm;
     _swingPct = initialState.swingPct;
     _masterVol = initialState.masterVol;
-    _outputMode = initialState.outputMode;
+    _syncMode = initialState.syncMode;
 
-    // Start I2S in mono (for OUT_MONO) or stereo (for OUT_STEREO and OUT_PO_SYNC)
-    configureSpeaker(_outputMode == OUT_MONO);
+    // Configure Grove Port A G1 as low-idle digital PO-SYNC trigger output
+    pinMode(PO_SYNC_GPIO_PIN, OUTPUT);
+    digitalWrite(PO_SYNC_GPIO_PIN, LOW);
+
+    configureSpeaker();
 
     // Budget per audio block in microseconds: (128 / 44100) * 1e6 = 2902 us.
     // The GUI compares `_telemetry.renderUs` against this to display CPU load %.
     _telemetry.blockUs = (uint32_t)((1000000ULL * AMY_BLOCK_SIZE) / AMY_SAMPLE_RATE);
     _telemetry.bootStage = 0;
 
-    // Create a 96-entry lock-free FIFO queue for Core 1 -> Core 0 commands.
+    // Create a 96-entry non-blocking FreeRTOS FIFO queue for Core 1 -> Core 0 commands.
     // 96 slots easily absorbs bursts like clearing/loading a full 16-step pattern or chords.
     _cmdQueue = xQueueCreate(96, sizeof(AudioCmd));
     if (!_cmdQueue) {
@@ -221,16 +237,17 @@ void AudioEngine::setSwing(uint8_t swingPct) {
     sendCmd(c);
 }
 
-void AudioEngine::setOutputMode(OutputMode mode) {
+void AudioEngine::setSyncMode(SyncMode mode) {
     AudioCmd c = {};
-    c.type = CMD_SET_OUTPUT_MODE;
+    c.type = CMD_SET_SYNC_MODE;
     c.paramA = static_cast<uint8_t>(mode);
     sendCmd(c);
 }
 
-void AudioEngine::toggleTransport() {
+void AudioEngine::setTransport(bool play) {
     AudioCmd c = {};
-    c.type = CMD_TRANSPORT_TOGGLE;
+    c.type = CMD_TRANSPORT_SET;
+    c.paramA = play ? 1 : 0;
     sendCmd(c);
 }
 
@@ -298,25 +315,43 @@ uint8_t AudioEngine::synthChannelForTrack(uint8_t track) const {
     }
 }
 
+uint8_t AudioEngine::voicesForTrack(uint8_t track) const {
+    if (track >= NUM_MELODIC_TRACKS) return 1;
+    const TrackConfig& tr = _tracks[track];
+    if (tr.engine == ENGINE_PIANO && (tr.patchIdx % 4) == 3) {
+        // Patch 256 (partial grand) uses ~21 oscs/voice: T0=2v, T1=1v, T2=1v -> max 4*21 + 32 drums = 116 <= 120
+        return (track == 0) ? 2 : 1;
+    }
+    return (track == 1) ? 1 : ((track == 2) ? 2 : 4);
+}
+
+void AudioEngine::applyTrackLevel(uint8_t track) {
+    if (track >= NUM_TRACKS) return;
+    amy_event e = amy_default_event();
+    e.synth = synthChannelForTrack(track);
+    e.synth_level = _tracks[track].volume;
+    amy_add_event(&e);
+}
+
 /**
  * @brief Loads an engine + preset onto a melodic track's AMY synth channel (1, 2, or 3).
  *
  * AMY built-in patch number ranges:
  *   - 0..127   : Juno-6 analog polyphonic patches (`ENGINE_JUNO`)
  *   - 128..255 : Yamaha DX7 6-operator FM patches (`ENGINE_DX7`)
- *   - 256      : AMY additive `INTERP_PARTIALS` grand piano (CPU/osc heavy: ~21 oscs/voice)
+ *   - 256      : AMY additive `INTERP_PARTIALS` grand piano (~21 oscs/voice; capped so all 3 tracks fit <= 120 oscs)
  *   - 258      : General MIDI 808 drum kit (loaded permanently on Synth 10)
  *
- * Voice counts per track are budgeted so all 4 tracks fit cleanly inside `max_oscs = 120`:
- *   - Track 0 (LEAD) : 4 voices (chords & melodies)
- *   - Track 1 (BASS) : 1 voice  (monophonic bassline — crisp note stealing & low osc use)
- *   - Track 2 (KEYS) : 2 voices (duophonic accompaniment / intervals)
+ * Sets `SYNTH_FLAGS_NO_NOTE_WARNINGS` so unmatched note-offs never write blocking UART logs from Core 0,
+ * and restores `synth_level` so the mixer fader stays accurate across patch swaps.
  */
 void AudioEngine::configureSynthTrack(uint8_t track, EngineType engine, uint8_t patchIdx) {
     if (track >= NUM_MELODIC_TRACKS) return;
     _tracks[track].engine = engine;
     _tracks[track].patchIdx = patchIdx;
     resetTrackFilter(_tracks[track]);
+    _monoLastNote[track] = -1;
+    _trackPortamento[track] = 0;
 
     // Silence any sounding sequencer or live note on this synth before swapping its patch
     uint8_t synthCh = synthChannelForTrack(track);
@@ -332,12 +367,12 @@ void AudioEngine::configureSynthTrack(uint8_t track, EngineType engine, uint8_t 
         return;
     }
 
-    // Voice allocation tuned for 4 simultaneous tracks inside 120-osc budget:
-    //   track 0 (LEAD) = 4v, track 1 (BASS) = 1v, track 2 (KEYS) = 2v
-    uint8_t voices = (track == 1) ? 1 : ((track == 2) ? 2 : 4);
+    uint8_t voices = voicesForTrack(track);
 
     amy_event e = amy_default_event();
     e.synth = synthCh;
+    e.synth_flags = SYNTH_FLAGS_NO_NOTE_WARNINGS;
+    e.synth_level = _tracks[track].volume;
     switch (engine) {
         case ENGINE_JUNO:
             e.num_voices = voices;
@@ -348,7 +383,7 @@ void AudioEngine::configureSynthTrack(uint8_t track, EngineType engine, uint8_t 
             e.patch_number = 128 + (patchIdx % 128);
             break;
         case ENGINE_PIANO:
-            // Curated 4-preset Piano bank: 3 fast FM/Juno pianos + 1 heavy partial grand
+            // Curated 4-preset Piano bank: 3 fast FM/Juno pianos + 1 partial grand
             switch (patchIdx % 4) {
                 case 0:
                     e.num_voices = voices;
@@ -363,9 +398,8 @@ void AudioEngine::configureSynthTrack(uint8_t track, EngineType engine, uint8_t 
                     e.patch_number = 7; // Juno Piano (warm analog)
                     break;
                 default:
-                    // Cap AMY patch 256 at 2 voices max because each voice spawns ~21 partial oscs
-                    e.num_voices = (voices > 2) ? 2 : voices;
-                    e.patch_number = 256; // AMY partial grand
+                    e.num_voices = voices;
+                    e.patch_number = 256; // AMY partial grand (T0=2v, T1/T2=1v -> always <= 116 oscs)
                     break;
             }
             break;
@@ -429,6 +463,13 @@ void AudioEngine::initAmy() {
         amy_event e = amy_default_event();
         e.synth = AMY_MIDI_CHANNEL_DRUMS;
         e.patch_number = 258;
+        // Patch 258 defines `if3` (NOTES_VIA_MIDI | IGNORE_NOTE_OFFS). AMY *replaces* the synth
+        // flags with this event's value after loading, so we must restate the kit's own flags:
+        // without NOTES_VIA_MIDI every drum note fires all of the kit's PCM oscs at once
+        // (wall of noise -> render overload -> AMY failsafe resets every synth -> silence).
+        e.synth_flags = SYNTH_FLAGS_NOTES_VIA_MIDI | SYNTH_FLAGS_IGNORE_NOTE_OFFS |
+                        SYNTH_FLAGS_NO_NOTE_WARNINGS;
+        e.synth_level = _tracks[DRUM_TRACK].volume;
         amy_add_event(&e);
     }
 
@@ -482,11 +523,19 @@ void AudioEngine::initAmy() {
 void AudioEngine::releaseSeqNote(uint8_t track) {
     if (track >= NUM_MELODIC_TRACKS) return;
     if (_seqActiveNote[track] >= 0) {
-        amy_event off = amy_default_event();
-        off.synth = synthChannelForTrack(track);
-        off.midi_note = static_cast<uint8_t>(_seqActiveNote[track]);
-        off.velocity = 0.0f;
-        amy_add_event(&off);
+        // On 1-voice tracks (T2 BASS), AMY releases its single voice on ANY note-off regardless
+        // of pitch. Only emit note-off if this sequencer note is still the active pitch!
+        bool safeToRelease = (voicesForTrack(track) > 1) || (_monoLastNote[track] == _seqActiveNote[track]);
+        if (safeToRelease) {
+            amy_event off = amy_default_event();
+            off.synth = synthChannelForTrack(track);
+            off.midi_note = static_cast<uint8_t>(_seqActiveNote[track]);
+            off.velocity = 0.0f;
+            amy_add_event(&off);
+            if (voicesForTrack(track) == 1) {
+                _monoLastNote[track] = -1;
+            }
+        }
         _seqActiveNote[track] = -1;
         _seqGateRemain[track] = 0;
     }
@@ -502,28 +551,37 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
     switch (cmd.type) {
         case CMD_NOTE_ON: {
             uint8_t tr = (cmd.paramA < NUM_TRACKS) ? cmd.paramA : 0;
-            uint8_t synthCh = synthChannelForTrack(tr);
-            if (tr < NUM_MELODIC_TRACKS && _tracks[tr].engine == ENGINE_DRUMS) {
-                synthCh = AMY_MIDI_CHANNEL_DRUMS;
-            }
             if (_tracks[tr].muted) break;
 
+            // Live notes use clean non-gliding attack unless a sequencer slide sets portamento
+            if (tr < NUM_MELODIC_TRACKS && _trackPortamento[tr] != 0) {
+                amy_event p = amy_default_event();
+                p.synth = synthChannelForTrack(tr);
+                p.portamento_ms = 0;
+                amy_add_event(&p);
+                _trackPortamento[tr] = 0;
+            }
+
             amy_event e = amy_default_event();
-            e.synth = synthCh;
+            e.synth = synthChannelForTrack(tr);
             e.midi_note = cmd.note;
-            e.velocity = cmd.value * _tracks[tr].volume;
+            e.velocity = cmd.value; // Track mix level is handled via AMY `synth_level`
             amy_add_event(&e);
+            if (tr < NUM_MELODIC_TRACKS && voicesForTrack(tr) == 1) {
+                _monoLastNote[tr] = static_cast<int8_t>(cmd.note);
+            }
             _telemetry.trackPulse[tr] = 255; // Flash track activity LED on GUI
             break;
         }
         case CMD_NOTE_OFF: {
             uint8_t tr = (cmd.paramA < NUM_TRACKS) ? cmd.paramA : 0;
-            uint8_t synthCh = synthChannelForTrack(tr);
-            if (tr < NUM_MELODIC_TRACKS && _tracks[tr].engine == ENGINE_DRUMS) {
-                synthCh = AMY_MIDI_CHANNEL_DRUMS;
+            // On 1-voice synths (T2 BASS), ignore stale key releases that don't match the sounding note
+            if (tr < NUM_MELODIC_TRACKS && voicesForTrack(tr) == 1) {
+                if (_monoLastNote[tr] != static_cast<int8_t>(cmd.note)) break;
+                _monoLastNote[tr] = -1;
             }
             amy_event e = amy_default_event();
-            e.synth = synthCh;
+            e.synth = synthChannelForTrack(tr);
             e.midi_note = cmd.note;
             e.velocity = 0.0f;
             amy_add_event(&e);
@@ -538,6 +596,7 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
             }
             for (int t = 0; t < NUM_MELODIC_TRACKS; ++t) {
                 _seqActiveNote[t] = -1;
+                _monoLastNote[t] = -1;
                 _seqGateRemain[t] = 0;
             }
             break;
@@ -575,7 +634,7 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
                 for (int s = 0; s < NUM_STEPS; ++s) {
                     _pattern.melodic[tr][s] = {0, 2, STEP_NONE};
                 }
-            } else if (tr == 3) {
+            } else if (tr == DRUM_TRACK) {
                 if (cmd.paramB < NUM_DRUM_LANES) {
                     // Clear only one drum lane across all 16 steps using bitwise AND-NOT
                     uint8_t bit = static_cast<uint8_t>(1U << cmd.paramB);
@@ -610,44 +669,29 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
             }
             break;
         }
-        case CMD_SET_OUTPUT_MODE: {
-            // Bounds-check before casting raw uint8_t to OutputMode enum
-            if (cmd.paramA >= OUT_COUNT) break;
-            OutputMode mode = static_cast<OutputMode>(cmd.paramA);
-
-            // Both OUT_STEREO and OUT_PO_SYNC use 2-channel stereo I2S DMA.
-            // Only reconfigure the ES8311/I2S hardware when crossing the mono <-> stereo boundary,
-            // so toggling Stereo <-> PO-SYNC happens cleanly without an audio dropout/click.
-            bool needsMono = (mode == OUT_MONO);
-            bool wasMono = (_outputMode == OUT_MONO);
-            if (needsMono != wasMono) {
-                configureSpeaker(needsMono);
+        case CMD_SET_SYNC_MODE: {
+            if (cmd.paramA >= SYNC_COUNT) break;
+            SyncMode mode = static_cast<SyncMode>(cmd.paramA);
+            if (mode == SYNC_OFF) {
+                clearSyncPulse();
             }
-
-            // If leaving PO-SYNC mid-pulse, immediately drop the clock pulse to 0 so
-            // no leftover DC spike leaks into normal audio channels.
-            if ((_outputMode == OUT_PO_SYNC) && (mode != OUT_PO_SYNC)) {
-                _syncPulseRemain = 0;
-            }
-            _outputMode = mode;
+            _syncMode = mode;
             break;
         }
-        case CMD_TRANSPORT_TOGGLE: {
-            // Flip transport state (Space bar):
-            //   - Stopped -> Playing: rewind to step 0 and fire step 0 immediately (zero latency).
-            //   - Playing -> Stopped/Paused: halt sequencer, cut any PO-SYNC pulse, and release
-            //     held melodic notes so nothing hangs. (Note: pressing Space again restarts at step 0;
-            //     if you later want true "pause & resume from current step", remove `_currentStep = 0`
-            //     from the `if (_playing)` branch and only reset it in `CMD_TRANSPORT_STOP`!)
-            _playing = !_playing;
+        case CMD_TRANSPORT_SET: {
+            // Explicit play/stop prevents UI <-> audio transport desync even if a command is dropped
+            bool wantPlay = (cmd.paramA != 0);
+            if (wantPlay == _playing) break;
+            _playing = wantPlay;
             _telemetry.playing = _playing;
             if (_playing) {
                 _currentStep = 0;
                 _sampleAccum = 0.0;
+                _telemetry.stepFrac = 0;
                 triggerStep(0);
             } else {
-                // Transport was just stopped/paused: silence pulse and any ringing sequencer notes
-                _syncPulseRemain = 0;
+                clearSyncPulse();
+                _telemetry.stepFrac = 0;
                 for (uint8_t t = 0; t < NUM_MELODIC_TRACKS; ++t) {
                     releaseSeqNote(t);
                 }
@@ -660,7 +704,8 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
             _telemetry.playing = false;
             _currentStep = 0;
             _sampleAccum = 0.0;
-            _syncPulseRemain = 0;
+            _telemetry.stepFrac = 0;
+            clearSyncPulse();
             for (uint8_t t = 0; t < NUM_MELODIC_TRACKS; ++t) {
                 releaseSeqNote(t);
             }
@@ -678,7 +723,9 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
         }
         case CMD_SET_TRACK_VOL: {
             if (cmd.paramA < NUM_TRACKS) {
-                _tracks[cmd.paramA].volume = cmd.value;
+                float v = cmd.value < 0.0f ? 0.0f : (cmd.value > 1.0f ? 1.0f : cmd.value);
+                _tracks[cmd.paramA].volume = v;
+                applyTrackLevel(cmd.paramA);
             }
             break;
         }
@@ -689,16 +736,19 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
             switch (static_cast<SynthParam>(cmd.paramB)) {
                 case PARAM_CUTOFF:
                     tr.cutoff = clamped;
+                    tr.filterOverride = true;
                     applyTrackFilter(cmd.paramA);
                     break;
                 case PARAM_RESONANCE:
                     tr.resonance = clamped;
+                    tr.filterOverride = true;
                     applyTrackFilter(cmd.paramA);
                     break;
                 case PARAM_FILTER_TYPE: {
                     uint8_t ft = static_cast<uint8_t>(cmd.value + 0.5f);
                     if (ft < FLT_COUNT) {
                         tr.filterType = static_cast<FilterType>(ft);
+                        tr.filterOverride = true;
                         applyTrackFilter(cmd.paramA);
                     }
                     break;
@@ -753,25 +803,42 @@ void AudioEngine::triggerStep(uint8_t step) {
         bool accent = (st.flags & STEP_ACCENT) != 0;
         bool slide  = (st.flags & STEP_SLIDE) != 0;
         int8_t prevNote = _seqActiveNote[t];
+        uint8_t voices = voicesForTrack(t);
+        uint8_t synthCh = synthChannelForTrack(t);
+
+        // AMY portamento glide on slide steps (65 ms), 0 ms on normal steps (see kUseAmyPortamento)
+        uint16_t wantPortamento = (kUseAmyPortamento && slide) ? 65 : 0;
+        if (_trackPortamento[t] != wantPortamento) {
+            amy_event p = amy_default_event();
+            p.synth = synthCh;
+            p.portamento_ms = wantPortamento;
+            amy_add_event(&p);
+            _trackPortamento[t] = wantPortamento;
+        }
 
         // Normal step: release the previous note BEFORE attacking the new one (clean separation)
         if (!slide && prevNote >= 0) {
             releaseSeqNote(t);
         }
 
-        // Trigger the new note on AMY
+        // Trigger the new note on AMY (track mix level is handled independently by `synth_level`)
         amy_event e = amy_default_event();
-        e.synth = synthChannelForTrack(t);
+        e.synth = synthCh;
         e.midi_note = st.note;
-        float baseVel = accent ? 0.92f : 0.62f;
-        e.velocity = baseVel * _tracks[t].volume;
+        e.velocity = accent ? 0.92f : 0.62f;
         amy_add_event(&e);
 
-        // Slide/Legato step: fire the new note FIRST, then release the previous note so they
-        // briefly overlap (preventing envelope re-trigger gaps on legato patches)
-        if (slide && prevNote >= 0 && prevNote != static_cast<int8_t>(st.note)) {
+        if (voices == 1) {
+            _monoLastNote[t] = static_cast<int8_t>(st.note);
+        }
+
+        // Slide/Legato step on POLYPHONIC tracks (voices > 1):
+        // Fire the new note FIRST, then release the previous voice for overlap.
+        // IMPORTANT: On 1-voice tracks (T2 BASS), AMY ignores note pitch on note-off and kills
+        // the single active voice—so we MUST NOT send a trailing note-off for `prevNote`!
+        if (slide && voices > 1 && prevNote >= 0 && prevNote != static_cast<int8_t>(st.note)) {
             amy_event off = amy_default_event();
-            off.synth = synthChannelForTrack(t);
+            off.synth = synthCh;
             off.midi_note = static_cast<uint8_t>(prevNote);
             off.velocity = 0.0f;
             amy_add_event(&off);
@@ -789,7 +856,7 @@ void AudioEngine::triggerStep(uint8_t step) {
     // -------------------------------------------------------------------------
     // Drum Track 3 (808 GM Kit on AMY Synth 10)
     // -------------------------------------------------------------------------
-    if (!_tracks[3].muted) {
+    if (!_tracks[DRUM_TRACK].muted) {
         uint8_t hits = _pattern.drumMask[step];
         uint8_t accs = _pattern.drumAccent[step];
         if (hits != 0) {
@@ -802,39 +869,43 @@ void AudioEngine::triggerStep(uint8_t step) {
                     amy_event e = amy_default_event();
                     e.synth = AMY_MIDI_CHANNEL_DRUMS;
                     e.midi_note = DRUM_LANE_NOTES[lane];
-                    float v = DRUM_BASE_VEL[lane] * (isAcc ? 1.25f : 0.85f) * _tracks[3].volume;
+                    float v = DRUM_BASE_VEL[lane] * (isAcc ? 1.25f : 0.85f);
                     if (v > 1.0f) v = 1.0f;
                     e.velocity = v;
                     amy_add_event(&e);
                 }
             }
-            _telemetry.trackPulse[3] = anyAccent ? 255 : 195;
+            _telemetry.trackPulse[DRUM_TRACK] = anyAccent ? 255 : 195;
         }
     }
 
     // -------------------------------------------------------------------------
-    // PO-SYNC Click Track (Pocket Operator / Korg Volca 2 PPQN standard)
+    // Grove G1 PO-SYNC Trigger (Pocket Operator / Korg Volca 2 PPQN standard)
     // -------------------------------------------------------------------------
-    // 2 Pulses Per Quarter Note = 1 pulse every 2 sixteenth-note steps (even steps: 0, 2, 4, ..., 14).
-    // 110 samples / 44100 Hz = 2.49 ms pulse width (right in the PO/Volca 2.5 ms sweet spot).
-    // Note: because even steps follow the swing clock, the sync output stays musically locked!
-    if ((_outputMode == OUT_PO_SYNC) && ((step%2) == 0 )) {
-        _syncPulseRemain = 110; // 110 samples = 2.5 ms at 44.1 kHz
-    }
-    if (_outputMode != OUT_PO_SYNC) {
-        _syncPulseRemain = 0;
+    // 2 Pulses Per Quarter Note = 1 pulse every 2 sixteenth-note steps (even steps: 0, 2, ..., 14).
+    // Held HIGH for 1 audio block (~2.9 ms) on Grove Port A GPIO G1 (3.3V -> resistor divider -> TRS).
+    if ((_syncMode == SYNC_PO_G1) && ((step & 1) == 0)) {
+        digitalWrite(PO_SYNC_GPIO_PIN, HIGH);
+        _syncPulseBlocks = 1;
+        _telemetry.syncPulseHigh = true;
     }
 }
 
 /**
- * @brief Advances the sequencer clock and melodic note gates by `samplesRendered` audio frames.
+ * @brief Advances the sequencer clock, Grove G1 sync pulse, and melodic note gates by one block.
  *
- * Called once per AMY block (`samplesRendered = AMY_BLOCK_SIZE = 128`).
- * Using a `while` loop handles arbitrarily high BPMs without ever dropping a step, and
- * subtracting `curLen` (instead of resetting `_sampleAccum = 0`) preserves fractional
- * sample remainder so long sessions stay sample-accurate with zero tempo drift.
+ * Called once per AMY block (`samplesRendered = AMY_BLOCK_SIZE = 128`, ~2.902 ms).
+ * Subtracting `curLen` preserves fractional remainder so tempo never drifts long-term.
+ * Publishes `stepFrac` (0..255) so Core 1's Live REC rounds hits to the nearest 16th-note step.
  */
 void AudioEngine::advanceSequencer(uint32_t samplesRendered) {
+    // End previous block's Grove G1 sync pulse after ~2.9 ms (1 block)
+    if (_syncPulseBlocks > 0) {
+        if (--_syncPulseBlocks == 0) {
+            clearSyncPulse();
+        }
+    }
+
     if (!_playing) return;
 
     // 1. Count down melodic note gates and send note-off as soon as a gate expires
@@ -856,6 +927,12 @@ void AudioEngine::advanceSequencer(uint32_t samplesRendered) {
         triggerStep(_currentStep);
         curLen = stepDurationSamples(_currentStep);
     }
+
+    // 3. Publish normalized position within current step (0..255) for nearest-step Live REC
+    int frac = static_cast<int>((_sampleAccum * 255.0) / curLen);
+    if (frac < 0) frac = 0;
+    if (frac > 255) frac = 255;
+    _telemetry.stepFrac = static_cast<uint8_t>(frac);
 }
 
 
@@ -896,7 +973,6 @@ void AudioEngine::applyTrackFilter(uint8_t track) {
 void AudioEngine::audioTaskLoop() {
     initAmy();
 
-    const size_t stereoSamples = AMY_BLOCK_SIZE * AMY_NCHANS; // 128 frames * 2 channels = 256 int16 samples
     uint8_t consecutiveBlocks = 0;
 
     while (true) {
@@ -921,7 +997,7 @@ void AudioEngine::audioTaskLoop() {
             vTaskDelay(1);
         }
 
-        // 3. Advance sample-accurate 4-track sequencer (with swing & gates)
+        // 3. Advance block-quantized 4-track sequencer (with swing, gates, and Grove G1 sync)
         advanceSequencer(AMY_BLOCK_SIZE);
 
         // 4. Render one 128-sample stereo AMY block on dedicated Core 0.
@@ -941,73 +1017,20 @@ void AudioEngine::audioTaskLoop() {
             continue;
         }
 
-        // 5. Copy/mix AMY's stereo buffer into our triple-buffered ring & measure peak VU
+        // 5. Downmix AMY stereo L+R -> mono for ES8311 single-DAC hardware & measure L/R peaks
         int16_t* dst = _audioRing[_ringWriteIdx];
         int32_t maxL = 0;
         int32_t maxR = 0;
-        size_t outCount = 0;
 
-        switch (_outputMode){
-            case OUT_MONO:
-                // Sum stereo L+R down to 1 mono channel: (l + r) >> 1 divides by 2 with no overflow
-                // (promoted to int32_t first so -32768 + -32768 = -65536 never wraps).
-                for (size_t i = 0; i < AMY_BLOCK_SIZE; ++i) {
-                    int32_t l = rendered[i * 2];
-                    int32_t r = rendered[i * 2 + 1];
-                    int32_t m = (l + r) >> 1;
-                    dst[i] = static_cast<int16_t>(m);
-                    int32_t al = l < 0 ? -l : l;
-                    int32_t ar = r < 0 ? -r : r;
-                    if (al > maxL) maxL = al;
-                    if (ar > maxR) maxR = ar;
-                }
-                outCount = AMY_BLOCK_SIZE; // 128 int16 samples (256 bytes)
-                break;
-            case OUT_STEREO:
-                // Pass AMY's interleaved stereo buffer [L0, R0, L1, R1, ...] straight through
-                for (size_t i = 0; i < stereoSamples; ++i) {
-                    int16_t s = rendered[i];
-                    dst[i] = s;
-                    // Promote to int32_t before negating so INT16_MIN (-32768) safely becomes +32768
-                    int32_t a = s < 0 ? -static_cast<int32_t>(s) : static_cast<int32_t>(s);
-                    if ((i & 1) == 0) {
-                        if (a > maxL) maxL = a;
-                    } else {
-                        if (a > maxR) maxR = a;
-                    }
-                }
-                outCount = stereoSamples; // 256 int16 samples (512 bytes)
-                break;
-            case OUT_PO_SYNC:
-                // Pocket Operator / Volca sync split over a standard 3.5 mm stereo TRS cable:
-                //   - Left  channel (Tip,  even index): +28000 (~85% full scale) 2.5 ms clock pulse
-                //   - Right channel (Ring, odd  index): mono-summed audio mix
-                for (size_t i = 0; i < AMY_BLOCK_SIZE; ++i) {
-                    // Sum stereo AMY output to mono for the Right channel
-                    int32_t l = rendered[i * 2];
-                    int32_t r = rendered[i * 2 + 1];
-                    int32_t m = (l + r) >> 1;
-                    dst[i * 2 + 1] = static_cast<int16_t>(m); // Right channel = mono audio
-
-                    // Emit DC-coupled positive pulse on Left channel while countdown > 0
-                    int16_t p = 0;
-                    if (_syncPulseRemain > 0) {
-                        p = 28000;
-                        _syncPulseRemain--;
-                    }
-                    dst[i * 2] =  p; // Left channel = 2 PPQN sync trigger pulse
-
-                    // Safe! `m` is already int32_t in [-32768, 32767], so `-m` never overflows.
-                    // Left VU flashes full-scale on each sync pulse; Right VU shows mono audio level.
-                    int32_t ar = m < 0 ? -m : m;
-                    int32_t al = p > 0 ? 32767 : 0;
-                    if (al > maxL) maxL = al;
-                    if (ar > maxR) maxR = ar;
-                }   
-                outCount = stereoSamples; // 256 int16 samples (512 bytes)
-                break;
-            default:
-                break;
+        for (size_t i = 0; i < AMY_BLOCK_SIZE; ++i) {
+            int32_t l = rendered[i * 2];
+            int32_t r = rendered[i * 2 + 1];
+            int32_t m = (l + r) >> 1; // int32_t sum avoids overflow; >> 1 divides cleanly by 2
+            dst[i] = static_cast<int16_t>(m);
+            int32_t al = l < 0 ? -l : l;
+            int32_t ar = r < 0 ? -r : r;
+            if (al > maxL) maxL = al;
+            if (ar > maxR) maxR = ar;
         }
 
         // Convert peak amplitude to [0.0, 1.0] with fast attack + 0.90x exponential release
@@ -1022,13 +1045,12 @@ void AudioEngine::audioTaskLoop() {
             _telemetry.trackPulse[t] = (cur > 10) ? (cur - 10) : 0;
         }
 
-        // 6. Queue block to M5Speaker (mono = 256 bytes, stereo/PO-SYNC = 512 bytes).
-        // Arguments: (data, length, sampleRate, isStereo, repeat=1, channel=0, stopCurrent=false)
+        // 6. Queue mono block to M5Speaker (128 int16 samples = 256 bytes)
         M5Cardputer.Speaker.playRaw(
             dst,
-            outCount,
+            AMY_BLOCK_SIZE,
             AMY_SAMPLE_RATE,
-            (_outputMode != OUT_MONO),
+            false,
             1,
             0,
             false

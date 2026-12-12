@@ -126,9 +126,9 @@ Lower Octave (C to B):
 | `'` | Cycle Engine (`JUNO` / `DX7` / `PIANO`) |
 | `q` / `w` | Live **Filter Cutoff** Down / Up (`80 Hz` – `12 kHz`, hold `Shift` for fine steps) |
 | `a` / `s` | Live **Filter Resonance** Down / Up (`Q 0.7` – `10.0`, hold `Shift` for fine steps) |
-| `x` | Cycle **Filter Type** (`OFF` / `LP12` / `BPF` / `HPF` / `LP24` / `NTCH` / `PHSR`) |
+| `x` | Cycle **Filter Type** (`OFF` / `LP12` / `BPF` / `HPF` / `LP24` / `NTCH` / `PHSR`); `Shift + x` resets to factory patch filter |
 | `[` / `]` | Adjust Groove **Swing** (`50%` straight – `75%` heavy shuffle) |
-| `o` | Cycle Output Mode: **Mono** (built-in speaker) → **Stereo** (3.5mm headphones) → **PO-SYNC** (Left = 2 PPQN click track, Right = mono audio for Pocket Operators / Volcas) |
+| `o` | Toggle **PO-SYNC** 2 PPQN trigger output on **Grove Port A `G1`** (use resistor divider to TRS; ES8311 audio stays mono) |
 
 ### 5. `MIX` View (`MX`) — 4-Channel Mixer
 | Key | Action |
@@ -137,14 +137,14 @@ Lower Octave (C to B):
 | `;` / `.` (or `Fn + ↑/↓`) | Adjust Channel Volume +5% / -5% |
 | `1` / `2` / `3` / `4` | Toggle Mute on Track `1`–`4` |
 | `s` | Toggle **Solo** on selected channel |
-| `o` | Cycle Output Mode (**Mono** → **Stereo** → **PO-SYNC**) |
+| `o` | Toggle **PO-SYNC** trigger output on Grove `G1` |
 | `[` / `]` | Adjust Groove **Swing** (`50%`–`75%`) |
 
 ---
 
 ## Screen Layout
 
-- **Top Bar**: `POND` / `REC*` badge | View Tabs (`PL SQ DR SY MX`) | Play/Stop + BPM | Stereo/Mono VU Meter | Core 0 DSP Load % | `M`/`S`/`P` Output Mode
+- **Top Bar**: `POND` / `REC*` badge | View Tabs (`PL SQ DR SY MX`) | Play/Stop + BPM | VU Meter | Core 0 DSP Load % | `M` / `P` (Grove G1 PO-SYNC) badge
 - **Center Stage**: Full focus on active page (`PLAY`, `SEQ`, `DRUM`, `SYNTH`, `MIX`) or Help Overlay
 - **Bottom Strip**: Persistent live track status/mute strip (`1:LD 2:BS 3:KY 4:DR`) with live pulse LEDs + `` `:HLP `` shortcut reminder (temporarily switches to cyan Toast Banner on edits)
 

@@ -193,11 +193,11 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
     M5Cardputer.Keyboard.updateKeyList();
     M5Cardputer.Keyboard.updateKeysState();
 
-    // Hardware G0 button (top-left of Cardputer) toggles Play / Stop from any view
+    // Hardware G0 button (top-left of Cardputer) toggles Play / Stop explicitly from telemetry
     if (M5Cardputer.BtnA.wasPressed()) {
-        state.playing = !state.playing;
-        audio.toggleTransport();
-        showToast(state, state.playing ? "PLAY" : "STOPPED", 800);
+        bool wantPlay = !audio.telemetry().playing;
+        audio.setTransport(wantPlay);
+        showToast(state, wantPlay ? "PLAY" : "STOPPED", 800);
     }
 
     const auto& ks = M5Cardputer.Keyboard.keysState();
@@ -227,11 +227,21 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
     const bool f11Edge   = rising(ks.f11, _prevF11);
     const bool f12Edge   = rising(ks.f12, _prevF12);
 
-    // Flatten currently held printable keys into a fast 128-byte ASCII lookup table (lowercased
-    // so Shift + key still maps to the same physical key slot).
+    // Build unshifted physical key bitmap from `keyList()` using `value_first`.
+    // Why not `ks.word`? When Shift is held, `ks.word` turns `[` into `{` and `2` into `@`,
+    // which would break Shift+[ / ] octave transpose, Shift+2/3/5/6/7/9/0 accented sharps, and
+    // Shift+q/w fine filter tweaks! Filtering by physical matrix coordinates also guarantees
+    // non-printable keys (Tab=0x2b, Backspace=0x2a, Enter=0x28, modifiers) never leak in.
     bool curCharDown[128] = {false};
-    for (char raw : ks.word) {
-        unsigned char c = static_cast<unsigned char>(tolower(static_cast<unsigned char>(raw)));
+    for (const auto& pt : M5Cardputer.Keyboard.keyList()) {
+        bool printable = (pt.y == 0 && pt.x >= 0 && pt.x <= 12) ||
+                         (pt.y == 1 && pt.x >= 1 && pt.x <= 13) ||
+                         (pt.y == 2 && pt.x >= 2 && pt.x <= 12) ||
+                         (pt.y == 3 && pt.x >= 3 && pt.x <= 12);
+        if (!printable) continue;
+        unsigned char c = static_cast<unsigned char>(
+            tolower(static_cast<unsigned char>(M5Cardputer.Keyboard.getKeyValue(pt).value_first))
+        );
         if (c < 128) curCharDown[c] = true;
     }
 
@@ -274,17 +284,16 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
         showToast(state, msg, 750);
     }
 
-    // Space toggles sequencer transport Play / Stop
+    // Space sends explicit Play / Stop based on Core 0's live `telemetry().playing`
     if (spaceEdge) {
-        state.playing = !state.playing;
-        audio.toggleTransport();
-        showToast(state, state.playing ? "PLAY" : "STOPPED", 750);
+        bool wantPlay = !audio.telemetry().playing;
+        audio.setTransport(wantPlay);
+        showToast(state, wantPlay ? "PLAY" : "STOPPED", 750);
     }
 
     // Esc (Fn + `) = Panic: stop sequencer, disarm REC, silence all 4 AMY synths
     if (escEdge) {
         releaseAllNotes(state, audio);
-        state.playing = false;
         state.liveRec = false;
         audio.stopTransport();
         audio.allNotesOff();
@@ -304,42 +313,16 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
     if (f1Edge) selectTrack(0);
     if (f2Edge) selectTrack(1);
     if (f3Edge) selectTrack(2);
-    if (f4Edge) selectTrack(3);
+    if (f4Edge) selectTrack(DRUM_TRACK);
 
     // Fn + - (F11) / Fn + = (F12): Global BPM -5 / +5
-    if (f11Edge) {
-        if (state.bpm > 45) state.bpm -= 5;
-        audio.setBpm(state.bpm);
-        char msg[20];
-        snprintf(msg, sizeof(msg), "BPM %u", state.bpm);
-        showToast(state, msg);
-    }
-    if (f12Edge) {
-        if (state.bpm < 235) state.bpm += 5;
-        audio.setBpm(state.bpm);
-        char msg[20];
-        snprintf(msg, sizeof(msg), "BPM %u", state.bpm);
-        showToast(state, msg);
-    }
+    if (f11Edge) adjustBpm(state, audio, -5);
+    if (f12Edge) adjustBpm(state, audio, +5);
 
     // Plain - / =: Global Master Volume (-5% / +5%)
     if (!ks.fn && !ks.ctrl && !ks.alt) {
-        if (charJustPressed('-')) {
-            state.masterVol -= 0.05f;
-            if (state.masterVol < 0.0f) state.masterVol = 0.0f;
-            audio.setMasterVolume(state.masterVol);
-            char msg[20];
-            snprintf(msg, sizeof(msg), "VOL %d%%", (int)(state.masterVol * 100.0f + 0.5f));
-            showToast(state, msg);
-        }
-        if (charJustPressed('=')) {
-            state.masterVol += 0.05f;
-            if (state.masterVol > 1.0f) state.masterVol = 1.0f;
-            audio.setMasterVolume(state.masterVol);
-            char msg[20];
-            snprintf(msg, sizeof(msg), "VOL %d%%", (int)(state.masterVol * 100.0f + 0.5f));
-            showToast(state, msg);
-        }
+        if (charJustPressed('-')) adjustMasterVol(state, audio, -0.05f);
+        if (charJustPressed('=')) adjustMasterVol(state, audio, +0.05f);
     }
 
     // =========================================================================
@@ -352,25 +335,15 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
         // VIEW_PLAY: Live polyphonic keyboard / 808 finger-drumming + Live REC
         // ---------------------------------------------------------------------
 
-        // Enter toggles Live Record arming (records live notes quantized onto current playhead step)
+        // Enter toggles Live Record arming (records live notes quantized to nearest 16th step)
         if (enterEdge) {
             state.liveRec = !state.liveRec;
             showToast(state, state.liveRec ? "LIVE REC ARMED" : "REC OFF", 900);
         }
 
         // Fn+Left / Fn+Right also adjust BPM in PLAY
-        if (leftEdge) {
-            if (state.bpm > 45) state.bpm -= 5;
-            audio.setBpm(state.bpm);
-            char msg[20]; snprintf(msg, sizeof(msg), "BPM %u", state.bpm);
-            showToast(state, msg);
-        }
-        if (rightEdge) {
-            if (state.bpm < 235) state.bpm += 5;
-            audio.setBpm(state.bpm);
-            char msg[20]; snprintf(msg, sizeof(msg), "BPM %u", state.bpm);
-            showToast(state, msg);
-        }
+        if (leftEdge)  adjustBpm(state, audio, -5);
+        if (rightEdge) adjustBpm(state, audio, +5);
 
         if (noMod) {
             // [ / ] shift keyboard octave down/up (C1..C6)
@@ -405,7 +378,7 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
                 if (!curCharDown[c]) continue;
                 int midi = -1;
                 int drumLane = -1;
-                if (state.activeTrack == 3) {
+                if (state.activeTrack == DRUM_TRACK) {
                     drumLane = mapDrumKeyToLane(static_cast<char>(c));
                     if (drumLane >= 0) midi = DRUM_LANE_NOTES[drumLane];
                 } else {
@@ -420,9 +393,13 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
                         audio.noteOn(state.activeTrack, static_cast<uint8_t>(midi), 0.85f);
                         state.dirty = true;
 
-                        // Quantized Live Recording into active track at current sequencer step
-                        if (state.liveRec && state.playing) {
-                            uint8_t stp = audio.telemetry().currentStep;
+                        // Nearest-step quantized Live Recording: hits past the halfway point of
+                        // the current step (`stepFrac >= 128`) round forward to the upcoming step.
+                        const auto& tel = audio.telemetry();
+                        if (state.liveRec && tel.playing) {
+                            uint8_t stp = (tel.stepFrac >= 128)
+                                ? static_cast<uint8_t>((tel.currentStep + 1) % NUM_STEPS)
+                                : tel.currentStep;
                             if (state.activeTrack < NUM_MELODIC_TRACKS) {
                                 MelodicStep ms = {
                                     static_cast<uint8_t>(midi),
@@ -595,7 +572,7 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
             if (!nowOn) {
                 state.pattern.drumAccent[state.drumStep] &= ~bit; // Clear accent if hit removed
             } else {
-                audio.noteOn(3, DRUM_LANE_NOTES[state.drumLane], 0.85f); // Audition hit
+                audio.noteOn(DRUM_TRACK, DRUM_LANE_NOTES[state.drumLane], 0.85f); // Audition hit
             }
             audio.setDrumStep(state.drumStep, state.pattern.drumMask[state.drumStep], state.pattern.drumAccent[state.drumStep]);
             state.dirty = true;
@@ -624,7 +601,7 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
                 state.pattern.drumMask[s] &= ~bit;
                 state.pattern.drumAccent[s] &= ~bit;
             }
-            audio.clearTrack(3, state.drumLane);
+            audio.clearTrack(DRUM_TRACK, state.drumLane);
             char msg[24]; snprintf(msg, sizeof(msg), "CLEARED %s", DRUM_LANE_SHORT[state.drumLane]);
             showToast(state, msg);
         }
@@ -634,7 +611,7 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
             for (int l = 0; l < NUM_DRUM_LANES; ++l) {
                 if (charJustPressed(static_cast<char>('1' + l))) {
                     state.drumLane = static_cast<uint8_t>(l);
-                    audio.noteOn(3, DRUM_LANE_NOTES[l], 0.85f);
+                    audio.noteOn(DRUM_TRACK, DRUM_LANE_NOTES[l], 0.85f);
                     state.dirty = true;
                 }
             }
@@ -675,6 +652,7 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
                 tr.cutoff += charJustPressed('w') ? step : -step;
                 if (tr.cutoff < 0.0f) tr.cutoff = 0.0f;
                 if (tr.cutoff > 1.0f) tr.cutoff = 1.0f;
+                tr.filterOverride = true;
                 audio.setSynthParam(trIdx, PARAM_CUTOFF, tr.cutoff);
                 float hz = cutoffNormToHz(tr.cutoff);
                 char msg[24];
@@ -692,36 +670,32 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
                 tr.resonance += charJustPressed('s') ? step : -step;
                 if (tr.resonance < 0.0f) tr.resonance = 0.0f;
                 if (tr.resonance > 1.0f) tr.resonance = 1.0f;
+                tr.filterOverride = true;
                 audio.setSynthParam(trIdx, PARAM_RESONANCE, tr.resonance);
                 char msg[24];
                 snprintf(msg, sizeof(msg), "T%u RES Q%.1f", trIdx + 1, resonanceNormToQ(tr.resonance));
                 showToast(state, msg, 700);
             }
-            // x: Cycle Filter Type (OFF -> LP12 -> BPF -> HPF -> LP24 -> NTCH -> PHSR)
+            // x: Cycle Filter Type (Shift+x resets back to authentic factory patch filter!)
             if (charJustPressed('x')) {
                 state.activeTrack = trIdx;
-                tr.filterType = static_cast<FilterType>((tr.filterType + 1) % FLT_COUNT);
-                audio.setSynthParam(trIdx, PARAM_FILTER_TYPE, static_cast<float>(tr.filterType));
-                char msg[24];
-                snprintf(msg, sizeof(msg), "T%u FLT: %s", trIdx + 1, FILTER_SHORT_NAMES[tr.filterType]);
-                showToast(state, msg, 800);
+                if (ks.shift) {
+                    resetTrackFilter(tr);
+                    audio.setTrackPatch(trIdx, tr.engine, tr.patchIdx);
+                    showToast(state, "FILTER: FACTORY", 800);
+                } else {
+                    tr.filterType = static_cast<FilterType>((tr.filterType + 1) % FLT_COUNT);
+                    tr.filterOverride = true;
+                    audio.setSynthParam(trIdx, PARAM_FILTER_TYPE, static_cast<float>(tr.filterType));
+                    char msg[24];
+                    snprintf(msg, sizeof(msg), "T%u FLT: %s", trIdx + 1, FILTER_SHORT_NAMES[tr.filterType]);
+                    showToast(state, msg, 800);
+                }
             }
-            if (charJustPressed('[')) {
-                if (state.swingPct > 50) state.swingPct = (state.swingPct >= 52) ? (state.swingPct - 2) : 50;
-                audio.setSwing(state.swingPct);
-                char msg[20]; snprintf(msg, sizeof(msg), "SWING %u%%", state.swingPct);
-                showToast(state, msg);
-            }
-            if (charJustPressed(']')) {
-                if (state.swingPct < 75) state.swingPct = (state.swingPct <= 73) ? (state.swingPct + 2) : 75;
-                audio.setSwing(state.swingPct);
-                char msg[20]; snprintf(msg, sizeof(msg), "SWING %u%%", state.swingPct);
-                showToast(state, msg);
-            }
-            // 'o' cycles output routing: Mono -> Stereo -> PO-SYNC
-            if (charJustPressed('o')) {
-                cycleOutputMode(state, audio);
-            }
+            if (charJustPressed('[')) adjustSwing(state, audio, -2);
+            if (charJustPressed(']')) adjustSwing(state, audio, +2);
+            // 'o' toggles Grove G1 PO-SYNC trigger output
+            if (charJustPressed('o')) toggleSyncMode(state, audio);
         }
     } else if (state.view == VIEW_MIX) {
         // ---------------------------------------------------------------------
@@ -774,21 +748,9 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
                 }
                 showToast(state, othersMuted ? "SOLO OFF" : "SOLO ACTIVE", 800);
             }
-            if (charJustPressed('o')) {
-                cycleOutputMode(state, audio);
-            }
-            if (charJustPressed('[')) {
-                if (state.swingPct > 50) state.swingPct = (state.swingPct >= 52) ? (state.swingPct - 2) : 50;
-                audio.setSwing(state.swingPct);
-                char msg[20]; snprintf(msg, sizeof(msg), "SWING %u%%", state.swingPct);
-                showToast(state, msg);
-            }
-            if (charJustPressed(']')) {
-                if (state.swingPct < 75) state.swingPct = (state.swingPct <= 73) ? (state.swingPct + 2) : 75;
-                audio.setSwing(state.swingPct);
-                char msg[20]; snprintf(msg, sizeof(msg), "SWING %u%%", state.swingPct);
-                showToast(state, msg);
-            }
+            if (charJustPressed('o')) toggleSyncMode(state, audio);
+            if (charJustPressed('[')) adjustSwing(state, audio, -2);
+            if (charJustPressed(']')) adjustSwing(state, audio, +2);
         }
     }
 
@@ -796,29 +758,45 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
     memcpy(_prevCharDown, curCharDown, sizeof(_prevCharDown));
 }
 
+void InputManager::adjustBpm(DawState& state, AudioEngine& audio, int delta) {
+    int next = static_cast<int>(state.bpm) + delta;
+    if (next < 40) next = 40;
+    if (next > 240) next = 240;
+    state.bpm = static_cast<uint16_t>(next);
+    audio.setBpm(state.bpm);
+    char msg[20];
+    snprintf(msg, sizeof(msg), "BPM %u", state.bpm);
+    showToast(state, msg);
+}
+
+void InputManager::adjustSwing(DawState& state, AudioEngine& audio, int delta) {
+    int next = static_cast<int>(state.swingPct) + delta;
+    if (next < 50) next = 50;
+    if (next > 75) next = 75;
+    state.swingPct = static_cast<uint8_t>(next);
+    audio.setSwing(state.swingPct);
+    char msg[20];
+    snprintf(msg, sizeof(msg), "SWING %u%%", state.swingPct);
+    showToast(state, msg);
+}
+
+void InputManager::adjustMasterVol(DawState& state, AudioEngine& audio, float delta) {
+    state.masterVol += delta;
+    if (state.masterVol < 0.0f) state.masterVol = 0.0f;
+    if (state.masterVol > 1.0f) state.masterVol = 1.0f;
+    audio.setMasterVolume(state.masterVol);
+    char msg[20];
+    snprintf(msg, sizeof(msg), "VOL %d%%", static_cast<int>(state.masterVol * 100.0f + 0.5f));
+    showToast(state, msg);
+}
+
 /**
- * @brief Advances `state.outputMode` cyclically (`OUT_MONO -> OUT_STEREO -> OUT_PO_SYNC -> OUT_MONO`),
- *        notifies Core 0 `AudioEngine`, and displays a confirmation toast.
- *
- * Uses the classic enum-wrap idiom `static_cast<OutputMode>((mode + 1) % OUT_COUNT)` so adding
- * future output modes to `OutputMode` before `OUT_COUNT` automatically includes them in the cycle.
+ * @brief Toggles Grove Port A G1 PO-SYNC trigger output (`SYNC_OFF` <-> `SYNC_PO_G1`).
  */
-void InputManager::cycleOutputMode(DawState& state, AudioEngine& audio){
-    state.outputMode = static_cast<OutputMode>((state.outputMode + 1) % OUT_COUNT);
-    audio.setOutputMode(state.outputMode);
-    switch (state.outputMode){
-        case OUT_MONO:
-            showToast(state, "OUT: MONO");
-            break;
-        case OUT_STEREO:
-            showToast(state, "OUT: STEREO");
-            break;
-        case OUT_PO_SYNC:
-            showToast(state, "OUT: PO-SYNC MODE");
-            break;
-        default:
-            break;
-    }
+void InputManager::toggleSyncMode(DawState& state, AudioEngine& audio) {
+    state.syncMode = static_cast<SyncMode>((state.syncMode + 1) % SYNC_COUNT);
+    audio.setSyncMode(state.syncMode);
+    showToast(state, (state.syncMode == SYNC_PO_G1) ? "SYNC: PO G1 ON" : "SYNC: OFF");
 }
 
 } // namespace pond

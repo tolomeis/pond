@@ -27,7 +27,7 @@ bool GuiManager::begin() {
     M5Cardputer.Display.setRotation(1); // Landscape 240x135
     M5Cardputer.Display.setBrightness(200);
 
-    // 8-bit sprite uses 32.4 KB (vs 64.8 KB at 16-bit) and pushes 2x faster over SPI
+    // 8-bit sprite saves 32.4 KB SRAM vs 16-bit (M5GFX expands RGB332 -> RGB565 on SPI push)
     _canvas.setColorDepth(8);
     _spriteReady = (_canvas.createSprite(SCREEN_W, SCREEN_H) != nullptr);
 
@@ -87,14 +87,21 @@ bool GuiManager::renderIfNeeded(DawState& state, const AudioTelemetry& telemetry
     bool playChanged = (telemetry.playing != _lastPlaying);
     bool toastChanged = (toastActive != _lastToastActive);
 
-    // Lightweight ~12 FPS refresh only while meters/pulses are actively moving
-    bool metersMoving = (telemetry.peakL > 0.02f || telemetry.peakR > 0.02f);
+    // Lightweight ~12 FPS refresh while meters/pulses are actively moving (plus 1 final clear frame)
+    bool metersMoving = (telemetry.peakL > 0.02f || telemetry.peakR > 0.02f || telemetry.syncPulseHigh);
     for (int t = 0; t < NUM_TRACKS; ++t) {
         if (telemetry.trackPulse[t] > 0) metersMoving = true;
     }
-    bool animDue = metersMoving && (now - _lastAnimDrawMs >= 80);
+    bool metersFinished = (!metersMoving && _lastMetersActive);
+    bool animDue = (metersMoving || metersFinished) && (now - _lastAnimDrawMs >= 80);
 
-    if (!state.dirty && !stepChanged && !playChanged && !toastChanged && !animDue) {
+    bool needFull = state.dirty || stepChanged || playChanged;
+    // MIX and SYNTH show live activity bars / DSP telemetry inside the center workspace
+    if (animDue && !state.showHelp && (state.view == VIEW_MIX || state.view == VIEW_SYNTH)) {
+        needFull = true;
+    }
+
+    if (!needFull && !toastChanged && !animDue) {
         return false;
     }
 
@@ -103,32 +110,44 @@ bool GuiManager::renderIfNeeded(DawState& state, const AudioTelemetry& telemetry
     _lastStep = telemetry.currentStep;
     _lastPlaying = telemetry.playing;
     _lastToastActive = toastActive;
+    _lastMetersActive = metersMoving;
     _lastAnimDrawMs = now;
 
-    // Clear sprite and compose the 3 screen zones
-    _canvas.fillSprite(_colBg);
     _canvas.setTextSize(1);
     _canvas.setTextDatum(top_left);
 
-    drawTopBar(state, telemetry);
-
-    if (state.showHelp) {
-        drawHelpOverlay(state);
-    } else {
-        switch (state.view) {
-            case VIEW_PLAY:  drawPlayView(state, telemetry);  break;
-            case VIEW_SEQ:   drawSeqView(state, telemetry);   break;
-            case VIEW_DRUM:  drawDrumView(state, telemetry);  break;
-            case VIEW_SYNTH: drawSynthView(state, telemetry); break;
-            case VIEW_MIX:   drawMixView(state, telemetry);   break;
-            default: break;
+    if (needFull) {
+        _canvas.fillSprite(_colBg);
+        drawTopBar(state, telemetry);
+        if (state.showHelp) {
+            drawHelpOverlay(state);
+        } else {
+            switch (state.view) {
+                case VIEW_PLAY:  drawPlayView(state, telemetry);  break;
+                case VIEW_SEQ:   drawSeqView(state, telemetry);   break;
+                case VIEW_DRUM:  drawDrumView(state, telemetry);  break;
+                case VIEW_SYNTH: drawSynthView(state, telemetry); break;
+                case VIEW_MIX:   drawMixView(state, telemetry);   break;
+                default: break;
+            }
         }
+        drawBottomStrip(state, telemetry);
+        // Explicitly pass `&M5Cardputer.Display` (avoids static init order fiasco in `_canvas`)
+        _canvas.pushSprite(&M5Cardputer.Display, 0, 0);
+    } else {
+        // Fast partial-strip update: only redraw & push the 18 px Top Bar + 15 px Bottom Strip
+        // (33 rows instead of 135 = ~4x less SPI traffic during meter animations and toast changes!)
+        drawTopBar(state, telemetry);
+        drawBottomStrip(state, telemetry);
+
+        M5Cardputer.Display.startWrite();
+        M5Cardputer.Display.setClipRect(0, 0, SCREEN_W, 18);
+        _canvas.pushSprite(&M5Cardputer.Display, 0, 0);
+        M5Cardputer.Display.setClipRect(0, 120, SCREEN_W, SCREEN_H - 120);
+        _canvas.pushSprite(&M5Cardputer.Display, 0, 0);
+        M5Cardputer.Display.clearClipRect();
+        M5Cardputer.Display.endWrite();
     }
-
-    drawBottomStrip(state, telemetry);
-
-    // Explicitly pass `&M5Cardputer.Display` (avoids static init order fiasco in `_canvas`)
-    _canvas.pushSprite(&M5Cardputer.Display, 0, 0);
     return true;
 }
 
@@ -195,11 +214,13 @@ void GuiManager::drawTopBar(const DawState& state, const AudioTelemetry& telemet
     _canvas.setTextColor(loadPct > 75 ? _colCoral : _colMuted);
     _canvas.drawString(buf, 208, 5);
 
-    // Mono ('M' Mint) / Stereo ('S' Cyan) / PO-SYNC ('P' Amber) 1-char badge via lookup tables
-    const uint16_t modeColors[OUT_COUNT] = {_colMint, _colCyan, _colAmber};
-    uint8_t idx = static_cast<uint8_t>(state.outputMode);
-    _canvas.setTextColor(modeColors[idx]);
-    _canvas.drawString(MODE_TAGS[idx], 231, 5);
+    // Mono ('M' Mint) or Grove G1 PO-SYNC ('P' Amber, flashes White on pulse)
+    uint8_t idx = (state.syncMode < SYNC_COUNT) ? static_cast<uint8_t>(state.syncMode) : 0;
+    uint16_t badgeCol = (state.syncMode == SYNC_PO_G1)
+        ? (telemetry.syncPulseHigh ? _colText : _colAmber)
+        : _colMint;
+    _canvas.setTextColor(badgeCol);
+    _canvas.drawString(SYNC_TAGS[idx], 231, 5);
     
 }
 
@@ -376,7 +397,7 @@ void GuiManager::drawPlayView(const DawState& state, const AudioTelemetry& telem
     }
 
     // Bottom Playable Surface: Drum pads for Track 4, Piano keyboard for Tracks 1..3
-    if (state.activeTrack == 3) {
+    if (state.activeTrack == DRUM_TRACK) {
         drawDrumPads(3, 74, 234, 44, state);
     } else {
         drawPianoKeys(3, 74, 234, 44, state);
@@ -503,11 +524,6 @@ void GuiManager::drawDrumView(const DawState& state, const AudioTelemetry& telem
     int cellW = 12;
     int rowH = 11;
 
-    static const uint16_t LANE_COLS[NUM_DRUM_LANES] = {
-        0, 0, 0, 0, 0, 0, 0, 0
-    };
-    (void)LANE_COLS;
-
     for (int l = 0; l < NUM_DRUM_LANES; ++l) {
         int ry = gridY + l * rowH;
         uint8_t lBit = static_cast<uint8_t>(1U << l);
@@ -588,49 +604,67 @@ void GuiManager::drawSynthView(const DawState& state, const AudioTelemetry& tele
 
         uint8_t ftIdx = (tr.filterType < FLT_COUNT) ? static_cast<uint8_t>(tr.filterType) : 0;
         if (!sel) {
-            // Compact filter badge on collapsed tracks
-            _canvas.setTextColor(tr.filterType == FLT_NONE ? _colBorder : _colMuted);
-            _canvas.drawString(FILTER_SHORT_NAMES[ftIdx], 206, ry + 5);
+            // Compact filter badge on collapsed tracks ("PTCH" until overridden)
+            if (!tr.filterOverride) {
+                _canvas.setTextColor(_colBorder);
+                _canvas.drawString("PTCH", 206, ry + 5);
+            } else {
+                _canvas.setTextColor(tr.filterType == FLT_NONE ? _colBorder : _colAmber);
+                _canvas.drawString(FILTER_SHORT_NAMES[ftIdx], 206, ry + 5);
+            }
         } else {
-            // Row 2 (selected track): Filter Type pill + live Cutoff & Resonance bars
-            bool fltOn = (tr.filterType != FLT_NONE);
+            // Row 2 (selected track): Honest Filter Type pill + Cutoff & Resonance bars
+            // While `filterOverride == false`, show "PTCH" + neutral bars so we never claim
+            // cutoff/Q numbers that the loaded factory Juno/DX7 patch isn't actually using.
+            bool fltActive = tr.filterOverride && (tr.filterType != FLT_NONE);
 
-            // Filter Type pill [LP24]
-            _canvas.fillRoundRect(8, ry + 20, 30, 13, 2, fltOn ? _colAmber : _colBg);
-            _canvas.setTextColor(fltOn ? _colBg : _colMuted);
-            _canvas.drawString(FILTER_SHORT_NAMES[ftIdx], 11, ry + 23);
+            // Filter Type pill ([PTCH] muted until user overrides, then [LP24]/[HPF]/...)
+            _canvas.fillRoundRect(8, ry + 20, 30, 13, 2, fltActive ? _colAmber : _colBg);
+            _canvas.setTextColor(fltActive ? _colBg : _colMuted);
+            _canvas.drawString(tr.filterOverride ? FILTER_SHORT_NAMES[ftIdx] : "PTCH", 11, ry + 23);
 
             // Cutoff bar (C) + Hz/kHz readout
-            _canvas.setTextColor(fltOn ? _colCyan : _colMuted);
+            _canvas.setTextColor(fltActive ? _colCyan : _colMuted);
             _canvas.drawString("C", 42, ry + 23);
             _canvas.fillRect(50, ry + 22, 52, 9, _colBg);
             _canvas.drawRect(50, ry + 22, 52, 9, _colBorder);
-            int cutW = static_cast<int>(tr.cutoff * 50.0f);
-            if (cutW > 0) {
-                _canvas.fillRect(51, ry + 23, cutW, 7, fltOn ? _colCyan : _colBorder);
-            }
-            float hz = cutoffNormToHz(tr.cutoff);
-            char vBuf[10];
-            if (hz >= 1000.0f) {
-                snprintf(vBuf, sizeof(vBuf), "%.1fk", hz / 1000.0f);
+            if (tr.filterOverride) {
+                int cutW = static_cast<int>(tr.cutoff * 50.0f);
+                if (cutW > 0) {
+                    _canvas.fillRect(51, ry + 23, cutW, 7, fltActive ? _colCyan : _colBorder);
+                }
+                float hz = cutoffNormToHz(tr.cutoff);
+                char vBuf[10];
+                if (hz >= 1000.0f) {
+                    snprintf(vBuf, sizeof(vBuf), "%.1fk", hz / 1000.0f);
+                } else {
+                    snprintf(vBuf, sizeof(vBuf), "%dH", static_cast<int>(hz + 0.5f));
+                }
+                _canvas.setTextColor(fltActive ? _colText : _colMuted);
+                _canvas.drawString(vBuf, 105, ry + 23);
             } else {
-                snprintf(vBuf, sizeof(vBuf), "%dH", static_cast<int>(hz + 0.5f));
+                _canvas.setTextColor(_colMuted);
+                _canvas.drawString("----", 105, ry + 23);
             }
-            _canvas.setTextColor(fltOn ? _colText : _colMuted);
-            _canvas.drawString(vBuf, 105, ry + 23);
 
             // Resonance bar (R) + Q readout
-            _canvas.setTextColor(fltOn ? _colCoral : _colMuted);
+            _canvas.setTextColor(fltActive ? _colCoral : _colMuted);
             _canvas.drawString("R", 142, ry + 23);
             _canvas.fillRect(150, ry + 22, 48, 9, _colBg);
             _canvas.drawRect(150, ry + 22, 48, 9, _colBorder);
-            int resW = static_cast<int>(tr.resonance * 46.0f);
-            if (resW > 0) {
-                _canvas.fillRect(151, ry + 23, resW, 7, fltOn ? _colCoral : _colBorder);
+            if (tr.filterOverride) {
+                int resW = static_cast<int>(tr.resonance * 46.0f);
+                if (resW > 0) {
+                    _canvas.fillRect(151, ry + 23, resW, 7, fltActive ? _colCoral : _colBorder);
+                }
+                char vBuf[10];
+                snprintf(vBuf, sizeof(vBuf), "Q%.1f", resonanceNormToQ(tr.resonance));
+                _canvas.setTextColor(fltActive ? _colText : _colMuted);
+                _canvas.drawString(vBuf, 201, ry + 23);
+            } else {
+                _canvas.setTextColor(_colMuted);
+                _canvas.drawString("----", 201, ry + 23);
             }
-            snprintf(vBuf, sizeof(vBuf), "Q%.1f", resonanceNormToQ(tr.resonance));
-            _canvas.setTextColor(fltOn ? _colText : _colMuted);
-            _canvas.drawString(vBuf, 201, ry + 23);
         }
 
         ry += cardH + 2;
@@ -639,10 +673,11 @@ void GuiManager::drawSynthView(const DawState& state, const AudioTelemetry& tele
     // Bottom System / Audio Config Strip
     _canvas.fillRoundRect(4, 100, 232, 18, 3, _colCard);
     _canvas.drawRoundRect(4, 100, 232, 18, 3, _colBorder);
+    uint8_t sIdx = (state.syncMode < SYNC_COUNT) ? static_cast<uint8_t>(state.syncMode) : 0;
     char sys[56];
-    snprintf(sys, sizeof(sys), "SWG:%u%% OUT:%s DSP:%lu/%luu RAM:%luK",
+    snprintf(sys, sizeof(sys), "SWG:%u%% SYN:%s DSP:%lu/%luu RAM:%luK",
              state.swingPct,
-             MODE_NAMES[static_cast<uint8_t>(state.outputMode)],
+             SYNC_NAMES[sIdx],
              static_cast<unsigned long>(telemetry.renderUs),
              static_cast<unsigned long>(telemetry.blockUs),
              static_cast<unsigned long>(telemetry.freeHeapBytes / 1024U));
@@ -733,14 +768,14 @@ void GuiManager::drawHelpOverlay(const DawState& state) {
         case VIEW_SYNTH:
             _canvas.drawString(";/. ,// ' : Track / Patch / Engine", 10, y); y += dy;
             _canvas.drawString("q/w  a/s  : Filter Cutoff / Res", 10, y); y += dy;
-            _canvas.drawString("x         : Filter Type (LP24/HPF..)", 10, y); y += dy;
-            _canvas.drawString("[/]  o    : Swing / Mono-Ster-Sync", 10, y); y += dy;
+            _canvas.drawString("x / Sh+x  : Filter Type / Reset", 10, y); y += dy;
+            _canvas.drawString("[/]  o    : Swing / PO-Sync G1", 10, y); y += dy;
             break;
         case VIEW_MIX:
             _canvas.drawString(", / /     : Select channel strip", 10, y); y += dy;
             _canvas.drawString("; / .     : Channel Volume Up/Down", 10, y); y += dy;
             _canvas.drawString("1-4 / s   : Mute track / Solo", 10, y); y += dy;
-            _canvas.drawString("o / [/]   : Mono-Stereo / Swing", 10, y); y += dy;
+            _canvas.drawString("o / [/]   : PO-Sync G1 / Swing", 10, y); y += dy;
             break;
         default: break;
     }

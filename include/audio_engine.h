@@ -5,11 +5,11 @@
  * POND uses a strict dual-core split on the ESP32-S3:
  *   - Core 1 (Arduino `loop()`): scans the keyboard, edits UI state (`DawState`),
  *     draws the LCD, and enqueues lightweight `AudioCmd` messages into `_cmdQueue`.
- *   - Core 0 (`PondAudio` FreeRTOS task): owns all AMY calls, the sample-accurate
- *     sequencer, the ES8311/I2S speaker handoff, and the PO-SYNC pulse generator.
+ *   - Core 0 (`PondAudio` FreeRTOS task): owns all AMY calls, the block-quantized (2.9 ms)
+ *     4-track sequencer, the ES8311/I2S mono speaker handoff, and Grove G1 PO-SYNC trigger.
  *
  * Because only Core 0 ever mutates AMY state or the sequencer's copy of the pattern,
- * there are NO mutexes in the audio callback path—guaranteeing glitch-free timing.
+ * there are NO audio-path mutexes—commands arrive through a non-blocking FreeRTOS queue.
  */
 
 #pragma once
@@ -79,11 +79,11 @@ public:
     /** @brief Sets 16th-note shuffle/swing percentage (50 = straight, up to 75 = heavy swing). */
     void setSwing(uint8_t swingPct);
 
-    /** @brief Switches output routing between `OUT_MONO`, `OUT_STEREO`, and `OUT_PO_SYNC`. */
-    void setOutputMode(OutputMode mode);
+    /** @brief Toggles external Grove G1 PO-SYNC clock output (`SYNC_OFF` / `SYNC_PO_G1`). */
+    void setSyncMode(SyncMode mode);
 
-    /** @brief Toggles sequencer transport between playing and stopped/paused. */
-    void toggleTransport();
+    /** @brief Explicitly sets sequencer transport state (true = play from step 0, false = stop). */
+    void setTransport(bool play);
 
     /** @brief Stops sequencer playback, resets playhead to step 0, and silences active seq notes. */
     void stopTransport();
@@ -91,7 +91,7 @@ public:
     /** @brief Mutes or unmutes a track (silencing any held sequencer note if muted). */
     void setTrackMute(uint8_t track, bool muted);
 
-    /** @brief Sets per-track mix gain multiplier (typically [0.0, 1.0]). */
+    /** @brief Sets per-track mix level (`AMY synth_level` in [0.0, 1.0]) without altering note timbre. */
     void setTrackVolume(uint8_t track, float vol);
 
     /** @brief Sets a unified synth parameter (`PARAM_CUTOFF`, `PARAM_RESONANCE`, `PARAM_FILTER_TYPE`, ...). */
@@ -112,12 +112,11 @@ private:
     /** @brief Infinite Core 0 audio loop: drain commands -> step sequencer -> render AMY -> push I2S. */
     void audioTaskLoop();
 
-    /**
-     * @brief Reconfigures the Cardputer ADV's ES8311 + I2S speaker peripheral.
-     * @param mono true for 1-channel mono DMA (256 B/block); false for 2-channel stereo DMA
-     *             (512 B/block, used by both `OUT_STEREO` and `OUT_PO_SYNC`).
-     */
-    void configureSpeaker(bool mono);
+    /** @brief Configures the Cardputer ADV's ES8311 mono DAC + I2S1 DMA stream (pinned to Core 0). */
+    void configureSpeaker();
+
+    /** @brief Drives the Grove G1 PO-SYNC trigger pin LOW and updates telemetry. */
+    void clearSyncPulse();
 
     /** @brief Initializes AMY inside the Core 0 task, loads the 808 kit + 3 synth tracks, and plays the boot chime. */
     void initAmy();
@@ -131,13 +130,19 @@ private:
     /** @brief Sends `_tracks[track]`'s live filter type, cutoff Hz, and Q resonance to AMY osc 0. */
     void applyTrackFilter(uint8_t track);
 
+    /** @brief Sends `_tracks[track].volume` to AMY's per-synth mix level (`synth_level`). */
+    void applyTrackLevel(uint8_t track);
+
+    /** @brief Returns the configured voice count for melodic `track` (used to guard 1-voice note-offs). */
+    uint8_t voicesForTrack(uint8_t track) const;
+
     /** @brief Maps POND track index (0..3) to AMY synth/MIDI channel (1, 2, 3, 10). */
     uint8_t synthChannelForTrack(uint8_t track) const;
 
-    /** @brief Advances the sample-accurate sequencer clock and melodic note gates by `samplesRendered` frames. */
+    /** @brief Advances the drift-free sequencer clock and melodic note gates by `samplesRendered` frames. */
     void advanceSequencer(uint32_t samplesRendered);
 
-    /** @brief Fires all melodic notes, drum hits, and (if enabled) PO-SYNC click pulse for `step` (0..15). */
+    /** @brief Fires all melodic notes, drum hits, and (if enabled) Grove G1 PO-SYNC pulse for `step` (0..15). */
     void triggerStep(uint8_t step);
 
     /** @brief Sends note-off to AMY for whichever sequencer note is currently held on melodic `track`. */
@@ -148,28 +153,30 @@ private:
 
     QueueHandle_t _cmdQueue = nullptr;   ///< FreeRTOS FIFO queue carrying `AudioCmd` from Core 1 -> Core 0.
     TaskHandle_t _taskHandle = nullptr;  ///< Handle to the pinned Core 0 `PondAudio` FreeRTOS task.
-    AudioTelemetry _telemetry = {};      ///< Shared lock-free telemetry written by Core 0, read by Core 1.
+    AudioTelemetry _telemetry = {};      ///< Shared volatile telemetry written by Core 0, read by Core 1.
 
-    // Core 0 owned playback state (lock-free, mutated exclusively via applyCmd / sequencer)
+    // Core 0 owned playback state (mutated exclusively inside PondAudio task)
     TrackConfig _tracks[NUM_TRACKS];     ///< Core 0 mirror of each track's engine, patch, mute, and volume.
     Pattern _pattern;                    ///< Core 0 mirror of the active 16-step melodic + drum pattern.
     uint16_t _bpm = 120;                 ///< Current sequencer tempo in beats per minute.
     uint8_t _swingPct = 50;              ///< Swing ratio (50 = straight 50/50, 66 = triplet swing).
     float _masterVol = 0.80f;            ///< Hardware codec volume [0.0, 1.0].
-    OutputMode _outputMode = OUT_MONO;   ///< Current output routing: Mono, Stereo, or PO-SYNC (L=clock, R=mono).
+    SyncMode _syncMode = SYNC_OFF;       ///< External Grove G1 PO-SYNC mode (Off / G1).
     bool _playing = false;               ///< True while the 16-step sequencer transport is running.
-    int32_t _syncPulseRemain = 0;        ///< Remaining samples for the active 2.5 ms PO-SYNC high pulse on L channel.
+    uint8_t _syncPulseBlocks = 0;        ///< Remaining 2.9 ms blocks to keep Grove G1 HIGH.
 
     uint8_t _currentStep = 0;            ///< Currently playing sequencer step (0..15).
     double _sampleAccum = 0.0;           ///< Fractional audio-frame accumulator for drift-free step timing.
-    int8_t _seqActiveNote[NUM_MELODIC_TRACKS] = {-1, -1, -1}; ///< Currently sounding sequencer MIDI note per track (-1 = none).
-    int32_t _seqGateRemain[NUM_MELODIC_TRACKS] = {0, 0, 0};   ///< Samples left until `_seqActiveNote[t]` is released.
+    int8_t _seqActiveNote[NUM_MELODIC_TRACKS] = {-1, -1, -1};  ///< Currently sounding sequencer note per track (-1 = none).
+    int8_t _monoLastNote[NUM_MELODIC_TRACKS]  = {-1, -1, -1};  ///< Last note-on pitch (protects 1-voice synths from stale note-offs).
+    int32_t _seqGateRemain[NUM_MELODIC_TRACKS] = {0, 0, 0};    ///< Samples left until `_seqActiveNote[t]` is released.
+    uint16_t _trackPortamento[NUM_MELODIC_TRACKS] = {0, 0, 0}; ///< Cached AMY `portamento_ms` per melodic track.
 
-    // Triple-buffered PCM ring for zero-race handoff to M5Speaker.
+    // Triple-buffered mono PCM ring for zero-race handoff to M5Speaker.
     // M5Speaker.playRaw() queues a pointer to our buffer asynchronously (up to 2 queued buffers),
     // so using 3 rotating slots ensures Core 0 never overwrites a buffer while I2S DMA is still reading it.
     static constexpr size_t RING_SLOTS = 3;
-    static constexpr size_t MAX_BLOCK_SAMPLES = 256 * 2; ///< Worst-case capacity (256 frames * 2 channels).
+    static constexpr size_t MAX_BLOCK_SAMPLES = 256; ///< Mono capacity (128 frames used at BLOCK_SIZE_BITS=7).
     int16_t _audioRing[RING_SLOTS][MAX_BLOCK_SAMPLES] = {};
     size_t _ringWriteIdx = 0;            ///< Next ring slot index (cycles 0 -> 1 -> 2 -> 0).
 };

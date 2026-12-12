@@ -9,9 +9,9 @@
  *
  * Performance architecture:
  *   - Uses an 8-bit (`RGB332`) `M5Canvas` sprite (`240 * 135 * 1 = 32.4 KB` SRAM) instead of
- *     16-bit (`64.8 KB`), halving both RAM usage and SPI transfer time.
- *   - Event-driven dirty-flag rendering: `renderIfNeeded()` skips SPI transfers completely when
- *     nothing changed on screen, keeping Core 1 free for sub-millisecond keyboard scanning.
+ *     16-bit (`64.8 KB`), saving 32.4 KB of precious ESP32-S3 internal DRAM.
+ *   - Event-driven dirty-flag + partial-strip SPI pushing: meter/toast-only updates push only
+ *     the 18 px top bar and 15 px bottom strip (33 rows instead of 135 = 4x less SPI work).
  */
 
 #pragma once
@@ -72,6 +72,7 @@ private:
     uint8_t _lastStep = 255;       ///< Last rendered sequencer step (255 = force initial draw).
     bool _lastPlaying = false;     ///< Last rendered play/stop state.
     bool _lastToastActive = false; ///< Whether a toast banner was visible on the last frame.
+    bool _lastMetersActive = false;///< Ensures one clean zero-out frame when VU/LEDs finish decaying.
     uint32_t _lastAnimDrawMs = 0;  ///< Timestamp of the last meter/LED animation frame (capped at ~12 FPS).
 
     // Color palette (RGB565 values chosen to quantize cleanly into 8-bit RGB332)
@@ -88,10 +89,10 @@ private:
     uint16_t _colWhiteKey = 0;
     uint16_t _colBlackKey = 0;
 
-    // Compile-time lookup tables indexed directly by `OutputMode` (OUT_MONO, OUT_STEREO, OUT_PO_SYNC).
+    // Compile-time lookup tables indexed directly by `SyncMode` (`SYNC_OFF`, `SYNC_PO_G1`).
     // `static constexpr` places these arrays in flash ROM (0 bytes RAM per GuiManager instance).
-    static constexpr const char* MODE_TAGS[OUT_COUNT]  = {"M", "S", "P"};          ///< 1-char top-bar badges.
-    static constexpr const char* MODE_NAMES[OUT_COUNT] = {"MONO", "STER", "SYNC"}; ///< 4-char SYNTH status labels.
+    static constexpr const char* SYNC_TAGS[SYNC_COUNT]  = {"M", "P"};      ///< 1-char top-bar badges.
+    static constexpr const char* SYNC_NAMES[SYNC_COUNT] = {"OFF", "G1"};   ///< Compact SYNTH status labels.
 };
 
 } // namespace pond

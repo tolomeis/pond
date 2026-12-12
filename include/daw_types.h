@@ -6,7 +6,7 @@
  *
  * Dual-Core Ownership Model (ESP32-S3):
  * - Core 1 (UI / Input): Owns `DawState`, reads `AudioTelemetry`, and sends `AudioCmd`
- *   messages into a lock-free FreeRTOS queue.
+ *   messages into a non-blocking FreeRTOS queue.
  * - Core 0 (Dedicated Audio): Owns AMY synth state and its own private copy of `Pattern`
  *   and `TrackConfig` (updated solely via `AudioCmd`), and publishes live metrics back
  *   through `AudioTelemetry`.
@@ -26,8 +26,10 @@ static constexpr int SCREEN_W = 240;
 static constexpr int SCREEN_H = 135;
 static constexpr int NUM_TRACKS = 4;          // T1 LEAD, T2 BASS, T3 KEYS, T4 808
 static constexpr int NUM_MELODIC_TRACKS = 3;  // Tracks 0..2 are pitched synths
+static constexpr uint8_t DRUM_TRACK = 3;      // Track 3 is the TR-808 drum kit (AMY synth 10)
 static constexpr int NUM_DRUM_LANES = 8;      // Track 3 has 8 simultaneous drum lanes
 static constexpr int NUM_STEPS = 16;          // 16th-note steps per bar
+static constexpr int PO_SYNC_GPIO_PIN = 1;    // Cardputer ADV Grove Port A G1 (2 PPQN sync out)
 
 /**
  * @brief GM MIDI note numbers for each of the 8 drum lanes in AMY's built-in
@@ -69,18 +71,18 @@ enum ViewMode : uint8_t {
 };
 
 /**
- * @brief Audio output routing mode (cycled with `o` in SYNTH or MIX).
+ * @brief External analog clock sync output mode (toggled with `o` in SYNTH or MIX).
  *
- * - OUT_MONO:    Downmixes AMY stereo -> mono (fastest DMA, ideal for Cardputer speaker).
- * - OUT_STEREO:  Full L/R stereo output (for 3.5mm headphones).
- * - OUT_PO_SYNC: Teenage Engineering Pocket Operator / Korg Volca sync over 3.5mm TRS
- *                (Left = 2 PPQN 2.5ms click pulse, Right = mono-summed audio).
+ * Hardware note (Cardputer ADV):
+ *   The ES8311 audio codec has a single mono DAC driving both the speaker amp and the
+ *   3.5 mm jack, so POND always runs clean, low-overhead mono I2S audio and outputs
+ *   Pocket Operator / Korg Volca 2 PPQN sync pulses on Grove Port A GPIO `G1`
+ *   (use a simple resistor divider into a TRS cable; G2 is reserved for future sync-in).
  */
-enum OutputMode : uint8_t {
-    OUT_MONO = 0,
-    OUT_STEREO,
-    OUT_PO_SYNC,
-    OUT_COUNT
+enum SyncMode : uint8_t {
+    SYNC_OFF = 0,   ///< No external sync pulse on G1
+    SYNC_PO_G1,     ///< 2 PPQN ~2.9 ms 3.3V trigger pulse on Grove G1 every 8th note
+    SYNC_COUNT
 };
 
 /** @brief Available AMY synthesis engines assignable to tracks. */
@@ -155,11 +157,12 @@ enum SynthParam : uint8_t {
 struct TrackConfig {
     EngineType engine = ENGINE_JUNO;
     uint8_t patchIdx = 0;               // 0..127 (Juno/DX7), 0..3 (Piano), 0 (Drums)
-    float volume = 0.85f;               // 0.0..1.0 track gain multiplier
+    float volume = 0.85f;               // 0.0..1.0 track mix level (AMY `synth_level`)
     bool muted = false;                 // True silences both sequenced and live notes on this track
-    float cutoff = 1.0f;                // Normalized filter cutoff (0.0..1.0 -> 80..12000 Hz)
+    float cutoff = 0.65f;               // Normalized filter cutoff (0.0..1.0 -> 80..12000 Hz)
     float resonance = 0.0f;             // Normalized filter resonance (0.0..1.0 -> Q 0.7..10.0)
-    FilterType filterType = FLT_LPF24;  // Default 24 dB/oct LPF so first cutoff sweep works immediately
+    FilterType filterType = FLT_LPF24;  // Filter topology when `filterOverride` is active
+    bool filterOverride = false;        // False = untouched factory patch filter; true = user filter active
 };
 
 /** @brief Converts normalized cutoff knob `[0.0, 1.0]` to logarithmic Hz (`80 .. 12000 Hz`). */
@@ -174,11 +177,12 @@ inline float resonanceNormToQ(float norm) {
     return 0.7f + r * 9.3f;
 }
 
-/** @brief Resets a track's UI/DSP filter knob cache to clean defaults when loading a new patch. */
+/** @brief Resets a track's UI/DSP filter knob cache to clean factory-patch defaults. */
 inline void resetTrackFilter(TrackConfig& tr) {
-    tr.cutoff = 1.0f;
+    tr.cutoff = 0.65f;
     tr.resonance = 0.0f;
     tr.filterType = FLT_LPF24;
+    tr.filterOverride = false;
 }
 
 /** @brief Cross-core command opcodes sent from Core 1 (UI) to Core 0 (Audio). */
@@ -193,8 +197,8 @@ enum AudioCmdType : uint8_t {
     CMD_SET_VOLUME,
     CMD_SET_BPM,
     CMD_SET_SWING,
-    CMD_SET_OUTPUT_MODE,
-    CMD_TRANSPORT_TOGGLE,
+    CMD_SET_SYNC_MODE,
+    CMD_TRANSPORT_SET,
     CMD_TRANSPORT_STOP,
     CMD_SET_TRACK_MUTE,
     CMD_SET_TRACK_VOL,
@@ -228,7 +232,9 @@ struct AudioTelemetry {
     volatile uint32_t renderUs;            // Peak-held AMY block render duration (microseconds)
     volatile uint32_t blockUs;             // Real-time budget per audio block (~2902 us at 128s)
     volatile uint8_t currentStep;          // Active sequencer playhead (0..15)
-    volatile bool playing;                 // True while Core 0 sequencer transport is running
+    volatile uint8_t stepFrac;             // Progress within current step (0..255) for nearest-step Live REC
+    volatile bool playing;                 // Single source of truth for sequencer transport state
+    volatile bool syncPulseHigh;           // True while Grove G1 PO-SYNC trigger pulse is high
     volatile uint8_t trackPulse[NUM_TRACKS]; // Per-track activity LED brightness (0..255)
     volatile uint32_t freeHeapBytes;       // Snapshot of remaining internal SRAM after AMY boot
     volatile uint8_t bootStage;            // Core 0 startup milestone (0..5)
@@ -242,8 +248,7 @@ struct DawState {
     uint16_t bpm = 120;                 // Tempo in beats per minute (40..240)
     uint8_t swingPct = 50;              // Even/odd 16th-note swing ratio (50=straight..75=heavy)
     float masterVol = 0.80f;            // Hardware speaker master volume (0.0..1.0)
-    OutputMode outputMode = OUT_MONO;   // Default mono for lowest latency on built-in speaker
-    bool playing = false;               // Mirrors transport state for UI controls
+    SyncMode syncMode = SYNC_OFF;       // External Grove G1 PO-SYNC pulse output (Off / G1)
     bool liveRec = false;               // Armed quantized live recording in PLAY view
     bool showHelp = false;              // True when the context-aware (` key) Help overlay is open
 

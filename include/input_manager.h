@@ -54,8 +54,17 @@ private:
     /** @brief Cycles a melodic track's synth engine: `ENGINE_JUNO -> ENGINE_DX7 -> ENGINE_PIANO`. */
     void cycleTrackEngine(DawState& state, AudioEngine& audio, uint8_t track);
 
-    /** @brief Cycles audio output routing: `OUT_MONO -> OUT_STEREO -> OUT_PO_SYNC` and shows a toast. */
-    void cycleOutputMode(DawState& state, AudioEngine& audio);
+    /** @brief Toggles Grove G1 PO-SYNC clock output (`SYNC_OFF` <-> `SYNC_PO_G1`) and shows a toast. */
+    void toggleSyncMode(DawState& state, AudioEngine& audio);
+
+    /** @brief Adjusts global BPM by `delta` (clamped 40..240), updates Core 0, and shows a toast. */
+    void adjustBpm(DawState& state, AudioEngine& audio, int delta);
+
+    /** @brief Adjusts global swing percentage by `delta` (clamped 50..75), updates Core 0, and shows a toast. */
+    void adjustSwing(DawState& state, AudioEngine& audio, int delta);
+
+    /** @brief Adjusts global master volume by `delta` (clamped 0..1), updates Core 0, and shows a toast. */
+    void adjustMasterVol(DawState& state, AudioEngine& audio, float delta);
 
     // Previous-tick key states used for rising-edge detection (`now && !prev`).
     // Without these, a single key press held for 80 ms would fire ~80 times at 1 kHz polling!
