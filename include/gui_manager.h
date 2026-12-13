@@ -1,10 +1,10 @@
 /**
  * @file gui_manager.h
- * @brief Core 1 off-screen 8-bit sprite renderer and dirty-flag UI engine for POND.
+ * @brief Core 1 off-screen 8-bit sprite renderer and dirty-flag UI shell for POND.
  *
  * Screen layout on the M5Stack Cardputer ADV (240x135 ST7789V2 LCD):
- *   - Top bar      (y =   0..17,  18 px): POND/REC pill, 5 view tabs, transport, BPM, VU, DSP %, output tag
- *   - Main canvas  (y =  18..119, 102 px): Active view (`PLAY`, `SEQ`, `DRUM`, `SYNTH`, `MIX`) or Help overlay
+ *   - Top bar      (y =   0..17,  18 px): POND/REC pill, view tabs, transport, BPM, VU, DSP %, sync tag
+ *   - Main canvas  (y =  18..119, 102 px): Dispatched to active `ViewDef::onDraw` or Help overlay
  *   - Bottom strip (y = 120..134, 15 px): Persistent 4-track mute/activity bar, or temporary toast banner
  *
  * Performance architecture:
@@ -17,16 +17,18 @@
 #pragma once
 
 #include "daw_types.h"
+#include "ui_theme.h"
 #include <M5Cardputer.h>
 
 namespace pond {
 
 /**
- * @brief Renders POND's 5 views and overlays onto an off-screen 8-bit `M5Canvas`.
+ * @brief Renders POND's persistent chrome (top bar, bottom strip, help overlay) and
+ *        dispatches the center workspace to the active view's `ViewDef::onDraw`.
  */
 class GuiManager {
 public:
-    /** @brief Configures LCD rotation/brightness, allocates the 8-bit sprite, and initializes the color palette. */
+    /** @brief Configures LCD rotation/brightness, allocates the 8-bit sprite, and initializes `UiPalette`. */
     bool begin();
 
     /**
@@ -38,34 +40,13 @@ public:
 private:
     void drawTopBar(const DawState& state, const AudioTelemetry& telemetry);
     void drawBottomStrip(const DawState& state, const AudioTelemetry& telemetry);
-    void drawPlayView(const DawState& state, const AudioTelemetry& telemetry);
-    void drawSeqView(const DawState& state, const AudioTelemetry& telemetry);
-    void drawDrumView(const DawState& state, const AudioTelemetry& telemetry);
-    void drawSynthView(const DawState& state, const AudioTelemetry& telemetry);
-    void drawMixView(const DawState& state, const AudioTelemetry& telemetry);
     void drawHelpOverlay(const DawState& state);
-
-    /** @brief Draws the 2-octave playable piano keyboard at the bottom of `VIEW_PLAY`. */
-    void drawPianoKeys(int x, int y, int w, int h, const DawState& state);
-
-    /** @brief Draws the 4x2 touch-style 808 drum pad grid when Track 4 is active in `VIEW_PLAY`. */
-    void drawDrumPads(int x, int y, int w, int h, const DawState& state);
-
-    /** @brief Draws the compact dual-bar (L/R) peak VU meter in the top status bar. */
-    void drawVuMini(int x, int y, int w, int h, float levelL, float levelR);
-
-    /** @brief Returns the accent color assigned to a synth engine (Cyan/Amber/Mint/Coral). */
-    uint16_t engineColor(EngineType engine) const;
-
-    /** @brief Returns the accent color assigned to a track (T1 Cyan, T2 Amber, T3 Violet, T4 Coral). */
-    uint16_t trackColor(uint8_t track) const;
 
     // IMPORTANT — Static Initialization Order Fiasco guard:
     // `gGui` is a global object in `main.cpp`. Do NOT construct `_canvas(&M5Cardputer.Display)`
-    // in the member initializer list, because `M5Cardputer.Display` is a reference whose target
-    // isn't initialized yet before `main()`! Instead we default-construct `_canvas` and pass
-    // `&M5Cardputer.Display` explicitly in `_canvas.pushSprite(&M5Cardputer.Display, 0, 0)`.
+    // in the member initializer list; pass `&M5Cardputer.Display` explicitly in `pushSprite()`.
     M5Canvas _canvas;
+    UiPalette _pal;
     bool _spriteReady = false;
 
     // Dirty-tracking cache from the last pushed frame
@@ -73,26 +54,9 @@ private:
     bool _lastPlaying = false;     ///< Last rendered play/stop state.
     bool _lastToastActive = false; ///< Whether a toast banner was visible on the last frame.
     bool _lastMetersActive = false;///< Ensures one clean zero-out frame when VU/LEDs finish decaying.
-    uint32_t _lastAnimDrawMs = 0;  ///< Timestamp of the last meter/LED animation frame (capped at ~12 FPS).
+    uint32_t _lastAnimDrawMs = 0;  ///< Timestamp of the last meter/LED animation frame (~12 FPS cap).
 
-    // Color palette (RGB565 values chosen to quantize cleanly into 8-bit RGB332)
-    uint16_t _colBg = 0;
-    uint16_t _colCard = 0;
-    uint16_t _colBorder = 0;
-    uint16_t _colText = 0;
-    uint16_t _colMuted = 0;
-    uint16_t _colCyan = 0;
-    uint16_t _colCoral = 0;
-    uint16_t _colAmber = 0;
-    uint16_t _colMint = 0;
-    uint16_t _colViolet = 0;
-    uint16_t _colWhiteKey = 0;
-    uint16_t _colBlackKey = 0;
-
-    // Compile-time lookup tables indexed directly by `SyncMode` (`SYNC_OFF`, `SYNC_PO_G1`).
-    // `static constexpr` places these arrays in flash ROM (0 bytes RAM per GuiManager instance).
-    static constexpr const char* SYNC_TAGS[SYNC_COUNT]  = {"M", "P"};      ///< 1-char top-bar badges.
-    static constexpr const char* SYNC_NAMES[SYNC_COUNT] = {"OFF", "G1"};   ///< Compact SYNTH status labels.
+    static constexpr const char* SYNC_TAGS[SYNC_COUNT] = {"M", "P"};
 };
 
 } // namespace pond

@@ -17,14 +17,6 @@ static const char* const ENGINE_SHORT_NAMES[ENGINE_COUNT] = {
     "JUNO", "DX7", "PIANO", "808DR"
 };
 
-static const char* const VIEW_NAMES[VIEW_COUNT] = {
-    "PLAY", "SEQ", "DRUM", "SYNTH", "MIX"
-};
-
-static const char* const VIEW_SHORT_TABS[VIEW_COUNT] = {
-    "PL", "SQ", "DR", "SY", "MX"
-};
-
 // Authentic AMY Juno-6 patch names (AMY patch numbers 0..39; 40..127 fall back to numbered label)
 static const char* const JUNO_PRESET_NAMES[] = {
     "Brass Set 1", "Brass Swell", "Trumpet",     "Flutes",

@@ -60,6 +60,13 @@ static const char* const TRACK_FULL_NAMES[NUM_TRACKS] = {
     "T1 LEAD", "T2 BASS", "T3 KEYS", "T4 808"
 };
 
+/** @brief Sub-pages inside `VIEW_SYNTH` (cycled with `v`, ready for future `SYNTH_PAGE_MOD`). */
+enum SynthSubPage : uint8_t {
+    SYNTH_PAGE_FILTER = 0,  ///< Patch browser + Filter Type / Cutoff / Resonance + Filter Curve
+    SYNTH_PAGE_ADSR,        ///< Amp ADSR Envelope parameters + live ADSR Graph
+    SYNTH_PAGE_COUNT
+};
+
 /** @brief Active top-level UI page (cycled with Tab). */
 enum ViewMode : uint8_t {
     VIEW_PLAY = 0,  // Live keyboard / drum pad jamming + Live REC
@@ -151,6 +158,11 @@ enum SynthParam : uint8_t {
     PARAM_RESONANCE,      ///< Normalized 0.0..1.0 -> mapped to safe AMY Q 0.7..10.0
     PARAM_FILTER_TYPE,    ///< FilterType enum index (0..FLT_COUNT-1)
     PARAM_FILTER_RESET,   ///< Restores osc 0 factory filter snapshot without reloading patch
+    PARAM_ENV_ATTACK,     ///< Normalized 0.0..1.0 -> quadratic-mapped 0..2000 ms
+    PARAM_ENV_DECAY,      ///< Normalized 0.0..1.0 -> quadratic-mapped 10..4000 ms
+    PARAM_ENV_SUSTAIN,    ///< Normalized 0.0..1.0 -> linear sustain level 0.0..1.0
+    PARAM_ENV_RELEASE,    ///< Normalized 0.0..1.0 -> quadratic-mapped 10..4000 ms
+    PARAM_ADSR_RESET,     ///< Restores osc 0 factory amp envelope snapshot without reloading patch
     PARAM_COUNT
 };
 
@@ -164,6 +176,11 @@ struct TrackConfig {
     float resonance = 0.0f;             // Normalized filter resonance (0.0..1.0 -> Q 0.7..10.0)
     FilterType filterType = FLT_LPF24;  // Filter topology when `filterOverride` is active
     bool filterOverride = false;        // False = untouched factory patch filter; true = user filter active
+    float envAttack = 0.08f;            // Normalized Attack (0.0..1.0 -> 0..2000 ms)
+    float envDecay = 0.35f;             // Normalized Decay (0.0..1.0 -> 10..4000 ms)
+    float envSustain = 0.70f;           // Normalized Sustain level (0.0..1.0)
+    float envRelease = 0.25f;           // Normalized Release (0.0..1.0 -> 10..4000 ms)
+    bool adsrOverride = false;          // False = untouched factory patch ADSR; true = user ADSR active
 };
 
 /** @brief Converts normalized cutoff knob `[0.0, 1.0]` to logarithmic Hz (`80 .. 12000 Hz`). */
@@ -178,12 +195,34 @@ inline float resonanceNormToQ(float norm) {
     return 0.7f + r * 9.3f;
 }
 
+/** @brief Converts normalized Attack `[0.0, 1.0]` to musical milliseconds (`0 .. 2000 ms`). */
+inline uint32_t envAttackNormToMs(float norm) {
+    float n = (norm < 0.0f) ? 0.0f : (norm > 1.0f ? 1.0f : norm);
+    if (n <= 0.01f) return 0U;
+    return static_cast<uint32_t>(2000.0f * n * n + 0.5f);
+}
+
+/** @brief Converts normalized Decay/Release `[0.0, 1.0]` to musical milliseconds (`10 .. 4000 ms`). */
+inline uint32_t envTimeNormToMs(float norm) {
+    float n = (norm < 0.0f) ? 0.0f : (norm > 1.0f ? 1.0f : norm);
+    return static_cast<uint32_t>(10.0f + 3990.0f * n * n + 0.5f);
+}
+
 /** @brief Resets a track's UI/DSP filter knob cache to clean factory-patch defaults. */
 inline void resetTrackFilter(TrackConfig& tr) {
     tr.cutoff = 0.65f;
     tr.resonance = 0.0f;
     tr.filterType = FLT_LPF24;
     tr.filterOverride = false;
+}
+
+/** @brief Resets a track's UI/DSP ADSR knob cache to clean factory-patch defaults. */
+inline void resetTrackAdsr(TrackConfig& tr) {
+    tr.envAttack = 0.08f;
+    tr.envDecay = 0.35f;
+    tr.envSustain = 0.70f;
+    tr.envRelease = 0.25f;
+    tr.adsrOverride = false;
 }
 
 /** @brief Cross-core command opcodes sent from Core 1 (UI) to Core 0 (Audio). */
@@ -274,6 +313,8 @@ struct DawState {
     uint8_t drumLane = 0;               // Selected drum row (0..7) in DRUM view
     uint8_t drumStep = 0;               // Selected step column (0..15) in DRUM view
     uint8_t mixTrack = 0;               // Selected channel strip (0..3) in MIX view
+    SynthSubPage synthPage = SYNTH_PAGE_FILTER; // Active sub-page inside SYNTH (Filter / ADSR)
+    uint8_t adsrStage = 0;              // Highlighted ADSR stage in SYNTH ADSR graph (0=A,1=D,2=S,3=R)
     uint8_t lastEntryNote = 60;         // Last note entered in SEQ (reused by Enter toggle)
 
     TrackConfig tracks[NUM_TRACKS];

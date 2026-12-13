@@ -31,6 +31,7 @@
 #include "audio_engine.h"
 #include "input_manager.h"
 #include "gui_manager.h"
+#include "boot_splash.h"
 
 namespace {
 
@@ -76,34 +77,39 @@ void setup() {
     // Load default 4 tracks (Juno Lead, Juno Bass, DX7 Keys, 808 Drums) + demo groove
     pond::initDefaultDawState(gDaw);
 
-    // Brief diagnostic splash screen (shows board ID = 25 on Cardputer ADV, reset reason, and free SRAM)
+    // Pixel-art splash screen (65-byte Flash bitmap, 0 bytes RAM) + compact diagnostic footer
     M5Cardputer.Display.setRotation(1);
-    M5Cardputer.Display.fillScreen(TFT_BLACK);
-    M5Cardputer.Display.setTextColor(TFT_CYAN);
-    M5Cardputer.Display.setTextSize(2);
-    M5Cardputer.Display.setCursor(10, 8);
-    M5Cardputer.Display.println("POND DAW");
+    M5Cardputer.Display.setBrightness(200);
+    pond::drawBootSplash(M5Cardputer.Display, -6);
+
+    const uint32_t splashStartMs = millis();
+    char bootLine[48];
+    snprintf(bootLine, sizeof(bootLine), "AMY SYNTH  B%d  %s  %luK",
+             static_cast<int>(M5.getBoard()),
+             resetReasonStr(esp_reset_reason()),
+             static_cast<unsigned long>(ESP.getFreeHeap() / 1024U));
     M5Cardputer.Display.setTextSize(1);
-    M5Cardputer.Display.setTextColor(TFT_LIGHTGREY);
-    M5Cardputer.Display.println("  AMY Synth - Cardputer ADV");
-    M5Cardputer.Display.printf("  Board:%d Rst:%s Heap:%luK\n",
-                               static_cast<int>(M5.getBoard()),
-                               resetReasonStr(esp_reset_reason()),
-                               static_cast<unsigned long>(ESP.getFreeHeap() / 1024U));
+    M5Cardputer.Display.setTextDatum(top_center);
+    M5Cardputer.Display.setTextColor(TFT_DARKGREY);
+    M5Cardputer.Display.drawString(bootLine, pond::SCREEN_W / 2, 114);
 
     // Start GUI sprite first (32.4 KB contiguous SRAM), then keyboard driver, then Core 0 audio task
     bool guiOk = gGui.begin();
     gInput.begin();
     bool audioOk = gAudio.begin(gDaw);
-    M5Cardputer.Display.printf("  GUI:%s  Core0 AMY:%s  128s MONO\n",
-                               guiOk ? "OK" : "FAIL",
-                               audioOk ? "OK" : "FAIL");
+    if (!guiOk || !audioOk) {
+        char errLine[40];
+        snprintf(errLine, sizeof(errLine), "GUI:%s  CORE0 AMY:%s",
+                 guiOk ? "OK" : "FAIL", audioOk ? "OK" : "FAIL");
+        M5Cardputer.Display.setTextColor(TFT_RED);
+        M5Cardputer.Display.drawString(errLine, pond::SCREEN_W / 2, 124);
+    }
+    M5Cardputer.Display.setTextDatum(top_left);
 
-    // Wait briefly until Core 0 finishes AMY boot and renders its first audio block (bootStage == 5)
+    // Wait until Core 0 finishes AMY boot (bootStage >= 5) and hold splash briefly (~1000 ms total)
     uint32_t tStart = millis();
     while (millis() - tStart < 1500) {
-        if (gAudio.telemetry().bootStage >= 5) {
-            delay(80);
+        if (gAudio.telemetry().bootStage >= 5 && (millis() - splashStartMs >= 1000)) {
             break;
         }
         delay(15);
