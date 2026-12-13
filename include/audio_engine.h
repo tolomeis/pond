@@ -149,7 +149,7 @@ private:
     /** @brief Configures AMY synth channel (1..3) with voice count and patch number for a melodic track. */
     void configureSynthTrack(uint8_t track, EngineType engine, uint8_t patchIdx);
 
-    /** @brief Captures osc 0's factory filter state right after a patch settles in `amy_update()`. */
+    /** @brief Captures osc 0's factory filter and amp ADSR state right after a patch settles in `amy_update()`. */
     void snapshotFactoryFilter(uint8_t track);
 
     /** @brief Restores osc 0's snapshotted factory filter state immediately (0 ms dropout, no patch reload). */
@@ -157,6 +157,12 @@ private:
 
     /** @brief Sends `_tracks[track]`'s live filter type, cutoff Hz, and Q resonance to AMY osc 0. */
     void applyTrackFilter(uint8_t track);
+
+    /** @brief Restores osc 0's snapshotted factory amp envelope (`eg0`, or `eg1` on DX7 `ALGO` patches). */
+    void restoreFactoryAdsr(uint8_t track);
+
+    /** @brief Sends `_tracks[track]`'s live ADSR breakpoints to AMY osc 0 (`eg0` on Juno/Piano, `eg1` on DX7). */
+    void applyTrackAdsr(uint8_t track);
 
     /** @brief Sends `_tracks[track].volume` to AMY's per-synth mix level (`synth_level`). */
     void applyTrackLevel(uint8_t track);
@@ -188,6 +194,20 @@ private:
         bool valid = false;
     };
 
+    /** @brief Snapshot of a track's factory osc 0 amp envelope for zero-dropout ADSR reset. */
+    struct FactoryAdsr {
+        static constexpr uint8_t MAX_SNAP_BPS = 8;
+        bool useEg1 = false;   ///< True on DX7 `ALGO` patches where `eg0` is the pitch envelope (`eg1` is free for amp ADSR).
+        float ampEg0 = 1.0f;
+        float ampEg1 = 0.0f;
+        uint8_t egType = 0;
+        bool hasEgType = false;
+        uint8_t bpCount = 0;
+        uint32_t bpTimesMs[MAX_SNAP_BPS] = {0};
+        float bpValues[MAX_SNAP_BPS] = {0.0f};
+        bool valid = false;
+    };
+
     // Grove G1 PO-SYNC timing constants (aligned to M5Speaker's ~12 ms DMA/queue pipeline)
     static constexpr uint64_t SYNC_AUDIO_LATENCY_US = 12000ULL; ///< Delays rising edge to match heard audio.
     static constexpr uint64_t SYNC_PULSE_WIDTH_US   = 2500ULL;  ///< Exact 2.50 ms trigger width (zero jitter).
@@ -201,6 +221,7 @@ private:
     // Core 0 owned playback state (mutated exclusively inside PondAudio task)
     TrackConfig _tracks[NUM_TRACKS];       ///< Core 0 mirror of each track's engine, patch, mute, and volume.
     FactoryFilter _factoryFilter[NUM_MELODIC_TRACKS];           ///< Factory osc 0 filter state per melodic track.
+    FactoryAdsr _factoryAdsr[NUM_MELODIC_TRACKS];               ///< Factory osc 0 amp envelope per melodic track.
     bool _pendingFilterSnapshot[NUM_MELODIC_TRACKS] = {false, false, false}; ///< Capture after next `amy_update()`.
     // Pattern _pattern;                      ///< Core 0 mirror of the active 16-step melodic + drum pattern.
     std::atomic<const Pattern*> _patternPtr{nullptr};     ///< pointer to shared pattern (double-buffered between cores)

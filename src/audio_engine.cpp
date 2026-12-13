@@ -401,7 +401,9 @@ void AudioEngine::configureSynthTrack(uint8_t track, EngineType engine, uint8_t 
     _tracks[track].engine = engine;
     _tracks[track].patchIdx = patchIdx;
     resetTrackFilter(_tracks[track]);
+    resetTrackAdsr(_tracks[track]);
     _factoryFilter[track].valid = false;
+    _factoryAdsr[track].valid = false;
     _pendingFilterSnapshot[track] = true;
     _monoLastNote[track] = -1;
     _seqSlideFromPrev[track] = false;
@@ -841,6 +843,30 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
                     resetTrackFilter(tr);
                     restoreFactoryFilter(cmd.paramA);
                     break;
+                case PARAM_ENV_ATTACK:
+                    tr.envAttack = clamped;
+                    tr.adsrOverride = true;
+                    applyTrackAdsr(cmd.paramA);
+                    break;
+                case PARAM_ENV_DECAY:
+                    tr.envDecay = clamped;
+                    tr.adsrOverride = true;
+                    applyTrackAdsr(cmd.paramA);
+                    break;
+                case PARAM_ENV_SUSTAIN:
+                    tr.envSustain = clamped;
+                    tr.adsrOverride = true;
+                    applyTrackAdsr(cmd.paramA);
+                    break;
+                case PARAM_ENV_RELEASE:
+                    tr.envRelease = clamped;
+                    tr.adsrOverride = true;
+                    applyTrackAdsr(cmd.paramA);
+                    break;
+                case PARAM_ADSR_RESET:
+                    resetTrackAdsr(tr);
+                    restoreFactoryAdsr(cmd.paramA);
+                    break;
                 default:
                     break;
             }
@@ -1051,6 +1077,30 @@ void AudioEngine::snapshotFactoryFilter(uint8_t track) {
     ff.freqHz     = ff.hasFreq ? osc0.filter_freq_coefs[0] : 0.0f;
     ff.resonance  = !isnan(osc0.resonance) ? osc0.resonance : 0.7f;
     ff.valid      = true;
+
+    // Also snapshot osc 0's factory amp envelope.
+    // IMPORTANT: On DX7 `ALGO` patches, osc 0's `eg0` is the DX7 *pitch* envelope
+    // (`logfreq_coefs[COEF_EG0] = 1.0`), whereas `eg1` is completely unused. Detect this
+    // directly from osc 0 so user ADSR routes to `eg1` on DX7 and never bends pitch!
+    FactoryAdsr& fa = _factoryAdsr[track];
+    fa.useEg1    = (osc0.wave == ALGO) ||
+                   (!isnan(osc0.freq_coefs[COEF_EG0]) && osc0.freq_coefs[COEF_EG0] != 0.0f);
+    fa.ampEg0    = !isnan(osc0.amp_coefs[COEF_EG0]) ? osc0.amp_coefs[COEF_EG0] : 1.0f;
+    fa.ampEg1    = !isnan(osc0.amp_coefs[COEF_EG1]) ? osc0.amp_coefs[COEF_EG1] : 0.0f;
+    fa.hasEgType = (osc0.eg_type[0] != UINT8_MAX);
+    fa.egType    = fa.hasEgType ? osc0.eg_type[0] : ENVELOPE_NORMAL;
+    fa.bpCount   = 0;
+    const uint8_t maxScan = (MAX_BPS < FactoryAdsr::MAX_SNAP_BPS) ? MAX_BPS : FactoryAdsr::MAX_SNAP_BPS;
+    for (uint8_t i = 0; i < maxScan; ++i) {
+        bool hasT = (osc0.eg0_times[i] != UINT32_MAX);
+        bool hasV = !isnan(osc0.eg0_values[i]);
+        if (!hasT && !hasV) break;
+        fa.bpTimesMs[i] = hasT ? osc0.eg0_times[i] : 0U;
+        fa.bpValues[i]  = hasV ? osc0.eg0_values[i] : 0.0f;
+        fa.bpCount      = static_cast<uint8_t>(i + 1);
+    }
+    fa.valid = true;
+
     _pendingFilterSnapshot[track] = false;
 }
 
@@ -1068,6 +1118,83 @@ void AudioEngine::restoreFactoryFilter(uint8_t track) {
         e.filter_freq_coefs[0] = ff.freqHz;
     }
     e.resonance = ff.resonance;
+    amy_add_event(&e);
+}
+
+void AudioEngine::restoreFactoryAdsr(uint8_t track) {
+    if (track >= NUM_MELODIC_TRACKS) return;
+    const FactoryAdsr& fa = _factoryAdsr[track];
+    if (!fa.valid) return;
+
+    // Restores osc 0's exact factory amp envelope in ~10 us (zero patch reload, zero dropout!)
+    amy_event e = amy_default_event();
+    e.synth = synthChannelForTrack(track);
+    e.osc = 0;
+    if (fa.useEg1) {
+        // DX7 patches never touch `eg0` during ADSR edits; simply disengage our `eg1` amp override.
+        e.amp_coefs[COEF_EG1] = fa.ampEg1;
+    } else {
+        e.amp_coefs[COEF_EG0] = fa.ampEg0;
+        if (fa.hasEgType) {
+            e.eg_type[0] = fa.egType;
+        }
+        if (fa.bpCount > 0) {
+            e.bp_is_set[0] = 1;
+            for (uint8_t i = 0; i < fa.bpCount; ++i) {
+                e.eg0_times[i]  = fa.bpTimesMs[i];
+                e.eg0_values[i] = fa.bpValues[i];
+            }
+        }
+    }
+    amy_add_event(&e);
+}
+
+void AudioEngine::applyTrackAdsr(uint8_t track) {
+    if (track >= NUM_MELODIC_TRACKS) return;
+    const TrackConfig& tr = _tracks[track];
+
+    const uint32_t atkMs = envAttackNormToMs(tr.envAttack);
+    const uint32_t decMs = envTimeNormToMs(tr.envDecay);
+    const float susLvl   = tr.envSustain;
+    const uint32_t relMs = envTimeNormToMs(tr.envRelease);
+
+    // Fallback check covers DX7 patches (including Piano presets 0 & 1) if edited before snapshot completes.
+    const bool isDx7Fallback = (tr.engine == ENGINE_DX7) ||
+                               (tr.engine == ENGINE_PIANO && (tr.patchIdx % 4) <= 1);
+    const bool useEg1 = _factoryAdsr[track].valid ? _factoryAdsr[track].useEg1 : isDx7Fallback;
+
+    amy_event e = amy_default_event();
+    e.synth = synthChannelForTrack(track);
+    e.osc = 0;
+
+    if (useEg1) {
+        // Route DX7 Amp ADSR through `eg1` so osc 0's `eg0` pitch envelope stays 100% intact.
+        e.amp_coefs[COEF_EG1] = 1.0f;
+        e.eg_type[1] = ENVELOPE_NORMAL;
+        e.bp_is_set[1] = 1;
+        e.eg1_times[0] = atkMs; e.eg1_values[0] = 1.0f;    // Attack -> Peak
+        e.eg1_times[1] = decMs; e.eg1_values[1] = susLvl;  // Decay -> Sustain
+        e.eg1_times[2] = relMs; e.eg1_values[2] = 0.0f;    // Release -> 0 on note-off
+    } else {
+        // Match the patch's existing breakpoint count so AMY's last defined breakpoint
+        // is ALWAYS our Release segment (AMY never shrinks existing breakpoint arrays).
+        uint8_t n = (_factoryAdsr[track].valid && _factoryAdsr[track].bpCount > 3)
+            ? _factoryAdsr[track].bpCount
+            : 3;
+        if (n > MAX_BPS) n = MAX_BPS;
+
+        e.amp_coefs[COEF_EG0] = 1.0f; // Ensure eg0 actively shapes amplitude on Juno and Piano
+        e.eg_type[0] = ENVELOPE_NORMAL;
+        e.bp_is_set[0] = 1;
+
+        e.eg0_times[0] = atkMs; e.eg0_values[0] = 1.0f;    // Attack -> Peak
+        e.eg0_times[1] = decMs; e.eg0_values[1] = susLvl;  // Decay -> Sustain
+        for (uint8_t i = 2; i < n - 1; ++i) {
+            e.eg0_times[i] = 0; e.eg0_values[i] = susLvl;  // Hold sustain across any extra slots
+        }
+        e.eg0_times[n - 1] = relMs; e.eg0_values[n - 1] = 0.0f; // Final slot = Release -> 0 on note-off
+    }
+
     amy_add_event(&e);
 }
 
