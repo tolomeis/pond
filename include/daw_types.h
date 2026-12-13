@@ -192,9 +192,10 @@ enum AudioCmdType : uint8_t {
     CMD_NOTE_OFF,
     CMD_ALL_NOTES_OFF,
     CMD_SET_TRACK_PATCH,
-    CMD_SET_MELODIC_STEP,
-    CMD_SET_DRUM_STEP,
-    CMD_CLEAR_TRACK,
+    // CMD_SET_MELODIC_STEP, // related to the pattern but we now edit the shared pattern directly
+    // CMD_SET_DRUM_STEP,
+    // CMD_CLEAR_TRACK,
+    CMD_SKIP_STEP_ONCE, // we need to skip the next step for live recording
     CMD_SET_VOLUME,
     CMD_SET_BPM,
     CMD_SET_SWING,
@@ -203,7 +204,7 @@ enum AudioCmdType : uint8_t {
     CMD_TRANSPORT_STOP,
     CMD_SET_TRACK_MUTE,
     CMD_SET_TRACK_VOL,
-    CMD_SET_SYNTH_PARAM
+    CMD_SET_SYNTH_PARAM,
 };
 /**
  * @brief Fixed-size, trivially-copyable message passed over FreeRTOS `xQueueSend`.
@@ -276,8 +277,13 @@ struct DawState {
     uint8_t lastEntryNote = 60;         // Last note entered in SEQ (reused by Enter toggle)
 
     TrackConfig tracks[NUM_TRACKS];
-    Pattern pattern;
-
+    Pattern pattern;                    // Shared sequencer pattern between cores
+    //? we keep this for now so we don't need to change too much code but i think we can remove it later and just write to the shared patterns
+    //? but at some point we will have pattern banks, so maybe we need this?
+    Pattern audioPatterns[2];           // Double-buffered pattern
+    uint8_t audioPatternIdx = 0;        // Double-buffering index (0 or 1) for Core 0 to read and Core 1 to write
+    bool patternDirty = false;          // True if Core 1 has modified the back buffer and wants Core 0 to swap buffers
+    
     uint8_t pressedNotes[128] = {0};    // 1 while a MIDI note is physically held on keyboard
     int8_t lastNote = -1;               // Most recently triggered MIDI note (-1 = none yet)
     char toastText[32] = {0};           // Temporary status banner message in bottom strip
@@ -357,6 +363,8 @@ inline void initDefaultDawState(DawState& s) {
             s.pattern.drumAccent[i] = DRUMS[i] & 0b00000111;
         }
     }
+
+    s.audioPatterns[0] = s.pattern;
 }
 
 } // namespace pond

@@ -125,7 +125,9 @@ bool AudioEngine::begin(const DawState& initialState) {
     for (int t = 0; t < NUM_TRACKS; ++t) {
         _tracks[t] = initialState.tracks[t];
     }
-    _pattern = initialState.pattern;
+    // _pattern = initialState.pattern;
+    _patternPtr.store(&initialState.audioPatterns[initialState.audioPatternIdx], std::memory_order_release);
+
     _bpm = initialState.bpm;
     _swingPct = initialState.swingPct;
     _masterVol = initialState.masterVol;
@@ -177,6 +179,10 @@ bool AudioEngine::begin(const DawState& initialState) {
     return ok == pdPASS;
 }
 
+void AudioEngine::setPattern(const Pattern* pat) {
+    _patternPtr.store(pat, std::memory_order_release);
+}
+
 // =============================================================================
 // Core 1 -> Core 0 thread-safe command enqueue helpers
 // =============================================================================
@@ -222,35 +228,44 @@ void AudioEngine::setTrackPatch(uint8_t track, EngineType engine, uint8_t patchI
     sendCmd(c);
 }
 
-void AudioEngine::setMelodicStep(uint8_t track, uint8_t step, const MelodicStep& st, bool skipOnce) {
+void AudioEngine::skipNextStepOnce(uint8_t track, uint8_t step, uint8_t drumLaneMask){
     AudioCmd c = {};
-    c.type = CMD_SET_MELODIC_STEP;
-    // Bit 7 of paramA carries the 1-shot Live REC flam-suppression flag
-    c.paramA = static_cast<uint8_t>((track & 0x7F) | (skipOnce ? 0x80 : 0x00));
-    // Bit-pack [high byte = step (0..15) | low byte = MIDI note (0 = rest)]
-    c.paramB = (static_cast<uint16_t>(step) << 8) | st.note;
-    c.note = st.gate;   // Reuses `note` byte to carry gate length (1..4)
-    c.synth = st.flags; // Reuses `synth` byte to carry StepFlags (STEP_ACCENT / STEP_SLIDE)
-    sendCmd(c);
-}
-
-void AudioEngine::setDrumStep(uint8_t step, uint8_t hitMask, uint8_t accentMask, uint8_t skipLaneMask) {
-    AudioCmd c = {};
-    c.type = CMD_SET_DRUM_STEP;
-    c.paramA = step;
-    c.note = skipLaneMask; // 1-shot Live REC flam-suppression lane mask
-    // Bit-pack [high byte = 8-lane accent bitmask | low byte = 8-lane hit bitmask]
-    c.paramB = (static_cast<uint16_t>(accentMask) << 8) | hitMask;
-    sendCmd(c);
-}
-
-void AudioEngine::clearTrack(uint8_t track, uint8_t drumLane) {
-    AudioCmd c = {};
-    c.type = CMD_CLEAR_TRACK;
+    c.type = CMD_SKIP_STEP_ONCE;
     c.paramA = track;
-    c.paramB = drumLane;
+    c.paramB = step;
+    c.note = drumLaneMask;
     sendCmd(c);
+
 }
+// void AudioEngine::setMelodicStep(uint8_t track, uint8_t step, const MelodicStep& st, bool skipOnce) {
+//     AudioCmd c = {};
+//     c.type = CMD_SET_MELODIC_STEP;
+//     // Bit 7 of paramA carries the 1-shot Live REC flam-suppression flag
+//     c.paramA = static_cast<uint8_t>((track & 0x7F) | (skipOnce ? 0x80 : 0x00));
+//     // Bit-pack [high byte = step (0..15) | low byte = MIDI note (0 = rest)]
+//     c.paramB = (static_cast<uint16_t>(step) << 8) | st.note;
+//     c.note = st.gate;   // Reuses `note` byte to carry gate length (1..4)
+//     c.synth = st.flags; // Reuses `synth` byte to carry StepFlags (STEP_ACCENT / STEP_SLIDE)
+//     sendCmd(c);
+// }
+
+// void AudioEngine::setDrumStep(uint8_t step, uint8_t hitMask, uint8_t accentMask, uint8_t skipLaneMask) {
+//     AudioCmd c = {};
+//     c.type = CMD_SET_DRUM_STEP;
+//     c.paramA = step;
+//     c.note = skipLaneMask; // 1-shot Live REC flam-suppression lane mask
+//     // Bit-pack [high byte = 8-lane accent bitmask | low byte = 8-lane hit bitmask]
+//     c.paramB = (static_cast<uint16_t>(accentMask) << 8) | hitMask;
+//     sendCmd(c);
+// }
+
+// void AudioEngine::clearTrack(uint8_t track, uint8_t drumLane) {
+//     AudioCmd c = {};
+//     c.type = CMD_CLEAR_TRACK;
+//     c.paramA = track;
+//     c.paramB = drumLane;
+//     sendCmd(c);
+// }
 
 void AudioEngine::setMasterVolume(float vol) {
     AudioCmd c = {};
@@ -649,57 +664,68 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
             configureSynthTrack(tr, eng, patch);
             break;
         }
-        case CMD_SET_MELODIC_STEP: {
-            uint8_t tr = static_cast<uint8_t>(cmd.paramA & 0x7F);
-            bool skipOnce = (cmd.paramA & 0x80) != 0;
-            uint8_t step = static_cast<uint8_t>((cmd.paramB >> 8) & 0xFF);
-            uint8_t note = static_cast<uint8_t>(cmd.paramB & 0xFF);
-            if (tr < NUM_MELODIC_TRACKS && step < NUM_STEPS) {
-                _pattern.melodic[tr][step].note = note;
-                _pattern.melodic[tr][step].gate = cmd.note;
-                _pattern.melodic[tr][step].flags = cmd.synth;
-                if (skipOnce) {
-                    _recSkipMelodic[tr] |= static_cast<uint16_t>(1U << step);
-                }
-            }
-            break;
-        }
-        case CMD_SET_DRUM_STEP: {
-            uint8_t step = cmd.paramA;
-            if (step < NUM_STEPS) {
-                _pattern.drumMask[step] = static_cast<uint8_t>(cmd.paramB & 0xFF);
-                _pattern.drumAccent[step] = static_cast<uint8_t>((cmd.paramB >> 8) & 0xFF);
-                if (cmd.note != 0) {
-                    _recSkipDrum[step] |= cmd.note;
-                }
-            }
-            break;
-        }
-        case CMD_CLEAR_TRACK: {
+        // case CMD_SET_MELODIC_STEP: {
+        //     uint8_t tr = static_cast<uint8_t>(cmd.paramA & 0x7F);
+        //     bool skipOnce = (cmd.paramA & 0x80) != 0;
+        //     uint8_t step = static_cast<uint8_t>((cmd.paramB >> 8) & 0xFF);
+        //     uint8_t note = static_cast<uint8_t>(cmd.paramB & 0xFF);
+        //     if (tr < NUM_MELODIC_TRACKS && step < NUM_STEPS) {
+        //         _pattern.melodic[tr][step].note = note;
+        //         _pattern.melodic[tr][step].gate = cmd.note;
+        //         _pattern.melodic[tr][step].flags = cmd.synth;
+        //         if (skipOnce) {
+        //             _recSkipMelodic[tr] |= static_cast<uint16_t>(1U << step);
+        //         }
+        //     }
+        //     break;
+        // }
+        // case CMD_SET_DRUM_STEP: {
+        //     uint8_t step = cmd.paramA;
+        //     if (step < NUM_STEPS) {
+        //         _pattern.drumMask[step] = static_cast<uint8_t>(cmd.paramB & 0xFF);
+        //         _pattern.drumAccent[step] = static_cast<uint8_t>((cmd.paramB >> 8) & 0xFF);
+        //         if (cmd.note != 0) {
+        //             _recSkipDrum[step] |= cmd.note;
+        //         }
+        //     }
+        //     break;
+        // }
+        // case CMD_CLEAR_TRACK: {
+        //     uint8_t tr = cmd.paramA;
+        //     if (tr < NUM_MELODIC_TRACKS) {
+        //         releaseSeqNote(tr);
+        //         _recSkipMelodic[tr] = 0;
+        //         for (int s = 0; s < NUM_STEPS; ++s) {
+        //             _pattern.melodic[tr][s] = {0, 2, STEP_NONE};
+        //         }
+        //     } else if (tr == DRUM_TRACK) {
+        //         if (cmd.paramB < NUM_DRUM_LANES) {
+        //             // Clear only one drum lane across all 16 steps using bitwise AND-NOT
+        //             uint8_t bit = static_cast<uint8_t>(1U << cmd.paramB);
+        //             for (int s = 0; s < NUM_STEPS; ++s) {
+        //                 _pattern.drumMask[s] &= ~bit;
+        //                 _pattern.drumAccent[s] &= ~bit;
+        //                 _recSkipDrum[s] &= ~bit;
+        //             }
+        //         } else {
+        //             // `drumLane == 0xFF`: wipe all 8 drum lanes on every step
+        //             for (int s = 0; s < NUM_STEPS; ++s) {
+        //                 _pattern.drumMask[s] = 0;
+        //                 _pattern.drumAccent[s] = 0;
+        //                 _recSkipDrum[s] = 0;
+        //             }
+        //         }
+        //     }
+        //     break;
+        // }
+        case CMD_SKIP_STEP_ONCE: {
             uint8_t tr = cmd.paramA;
+            uint8_t step = static_cast<uint8_t>(cmd.paramB);
+            if (step >= NUM_STEPS) break;
             if (tr < NUM_MELODIC_TRACKS) {
-                releaseSeqNote(tr);
-                _recSkipMelodic[tr] = 0;
-                for (int s = 0; s < NUM_STEPS; ++s) {
-                    _pattern.melodic[tr][s] = {0, 2, STEP_NONE};
-                }
+                _recSkipMelodic[tr] |= static_cast<uint16_t>(1U << step);
             } else if (tr == DRUM_TRACK) {
-                if (cmd.paramB < NUM_DRUM_LANES) {
-                    // Clear only one drum lane across all 16 steps using bitwise AND-NOT
-                    uint8_t bit = static_cast<uint8_t>(1U << cmd.paramB);
-                    for (int s = 0; s < NUM_STEPS; ++s) {
-                        _pattern.drumMask[s] &= ~bit;
-                        _pattern.drumAccent[s] &= ~bit;
-                        _recSkipDrum[s] &= ~bit;
-                    }
-                } else {
-                    // `drumLane == 0xFF`: wipe all 8 drum lanes on every step
-                    for (int s = 0; s < NUM_STEPS; ++s) {
-                        _pattern.drumMask[s] = 0;
-                        _pattern.drumAccent[s] = 0;
-                        _recSkipDrum[s] = 0;
-                    }
-                }
+                _recSkipDrum[step] |= cmd.note;
             }
             break;
         }
@@ -853,6 +879,10 @@ void AudioEngine::triggerStep(uint8_t step) {
     _telemetry.stepPos = packStepPos(step, 0);
     const double stepSamples = stepDurationSamples(step);
 
+
+    // load pattern
+    const Pattern* pat = _patternPtr.load(std::memory_order_acquire);
+    if (!pat) return;
     // -------------------------------------------------------------------------
     // Melodic Tracks 0..2 (LEAD, BASS, KEYS) — TB-303 slide convention
     // -------------------------------------------------------------------------
@@ -872,7 +902,7 @@ void AudioEngine::triggerStep(uint8_t step) {
             continue;
         }
 
-        const MelodicStep& st = _pattern.melodic[t][step];
+        const MelodicStep& st = pat->melodic[t][step];
         if (st.note == 0) {
             _seqSlideFromPrev[t] = false;
             continue; // Rest step (let any prior note finish its own gate naturally)
@@ -939,8 +969,8 @@ void AudioEngine::triggerStep(uint8_t step) {
     uint8_t drumSkipMask = _recSkipDrum[step];
     _recSkipDrum[step] = 0;
     if (!_tracks[DRUM_TRACK].muted) {
-        uint8_t hits = static_cast<uint8_t>(_pattern.drumMask[step] & ~drumSkipMask);
-        uint8_t accs = _pattern.drumAccent[step];
+        uint8_t hits = static_cast<uint8_t>(pat->drumMask[step] & ~drumSkipMask);
+        uint8_t accs = pat->drumAccent[step];
         if (hits != 0) {
             bool anyAccent = false;
             for (int lane = 0; lane < NUM_DRUM_LANES; ++lane) {

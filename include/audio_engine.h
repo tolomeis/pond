@@ -19,6 +19,8 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 #include <freertos/task.h>
+#include <atomic>
+
 
 namespace pond {
 
@@ -58,24 +60,24 @@ public:
     /** @brief Switches a melodic track's synth engine (Juno/DX7/Piano) and preset index. */
     void setTrackPatch(uint8_t track, EngineType engine, uint8_t patchIdx);
 
-    /**
-     * @brief Updates a single 16th-note step in a melodic track's pattern on Core 0.
-     * @param skipOnce If true (Live REC rounded forward), suppresses re-triggering this step once to prevent flams.
-     */
-    void setMelodicStep(uint8_t track, uint8_t step, const MelodicStep& st, bool skipOnce = false);
+    // /**
+    //  * @brief Updates a single 16th-note step in a melodic track's pattern on Core 0.
+    //  * @param skipOnce If true (Live REC rounded forward), suppresses re-triggering this step once to prevent flams.
+    //  */
+    // void setMelodicStep(uint8_t track, uint8_t step, const MelodicStep& st, bool skipOnce = false);
 
-    /**
-     * @brief Updates the 8-lane hit and accent bitmasks for one drum step (0..15).
-     * @param skipLaneMask Bitmask of lanes recorded ahead of the beat to skip once on the upcoming step.
-     */
-    void setDrumStep(uint8_t step, uint8_t hitMask, uint8_t accentMask, uint8_t skipLaneMask = 0);
+    // /**
+    //  * @brief Updates the 8-lane hit and accent bitmasks for one drum step (0..15).
+    //  * @param skipLaneMask Bitmask of lanes recorded ahead of the beat to skip once on the upcoming step.
+    //  */
+    // void setDrumStep(uint8_t step, uint8_t hitMask, uint8_t accentMask, uint8_t skipLaneMask = 0);
 
-    /**
-     * @brief Clears all 16 steps of a track.
-     * @param track    Track index (0..2 melodic, 3 drums).
-     * @param drumLane For track 3 only: 0..7 clears one drum lane; `0xFF` clears all 8 lanes.
-     */
-    void clearTrack(uint8_t track, uint8_t drumLane = 0xFF);
+    // /**
+    //  * @brief Clears all 16 steps of a track.
+    //  * @param track    Track index (0..2 melodic, 3 drums).
+    //  * @param drumLane For track 3 only: 0..7 clears one drum lane; `0xFF` clears all 8 lanes.
+    //  */
+    // void clearTrack(uint8_t track, uint8_t drumLane = 0xFF);
 
     /** @brief Sets hardware speaker master volume (`vol` clamped to [0.0, 1.0]). */
     void setMasterVolume(float vol);
@@ -103,6 +105,13 @@ public:
 
     /** @brief Sets a unified synth parameter (`PARAM_CUTOFF`, `PARAM_RESONANCE`, `PARAM_FILTER_TYPE`, ...). */
     void setSynthParam(uint8_t track, SynthParam param, float value);
+
+    /** @brief Sets the active 16-step melodic + drum pattern (double-buffered between cores). */
+    void setPattern(const Pattern* pat);
+
+    /** @brief Skips the next step for a melodic track (we need this to suppress flams during Live REC). */
+    void skipNextStepOnce(uint8_t track, uint8_t step, uint8_t drumLaneMask = 0);
+
 
     /**
      * @brief Read-only access to live Core 0 -> Core 1 telemetry (VU peaks, playhead, CPU load).
@@ -193,7 +202,8 @@ private:
     TrackConfig _tracks[NUM_TRACKS];       ///< Core 0 mirror of each track's engine, patch, mute, and volume.
     FactoryFilter _factoryFilter[NUM_MELODIC_TRACKS];           ///< Factory osc 0 filter state per melodic track.
     bool _pendingFilterSnapshot[NUM_MELODIC_TRACKS] = {false, false, false}; ///< Capture after next `amy_update()`.
-    Pattern _pattern;                      ///< Core 0 mirror of the active 16-step melodic + drum pattern.
+    // Pattern _pattern;                      ///< Core 0 mirror of the active 16-step melodic + drum pattern.
+    std::atomic<const Pattern*> _patternPtr{nullptr};     ///< pointer to shared pattern (double-buffered between cores)
     uint16_t _bpm = 120;                   ///< Current sequencer tempo in beats per minute.
     uint8_t _swingPct = 50;                ///< Swing ratio (50 = straight 50/50, 66 = triplet swing).
     float _masterVol = 0.80f;              ///< Hardware codec volume [0.0, 1.0].

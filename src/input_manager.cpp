@@ -412,14 +412,18 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
                                     ks.shift ? STEP_ACCENT : STEP_NONE
                                 };
                                 state.pattern.melodic[state.activeTrack][stp] = ms;
-                                audio.setMelodicStep(state.activeTrack, stp, ms, roundNext);
+                                // audio.setMelodicStep(state.activeTrack, stp, ms, roundNext);
+                                if (roundNext) audio.skipNextStepOnce(state.activeTrack, stp);
+                                state.patternDirty = true;
                             } else if (drumLane >= 0) {
                                 uint8_t bit = static_cast<uint8_t>(1U << drumLane);
                                 state.pattern.drumMask[stp] |= bit;
                                 if (ks.shift) state.pattern.drumAccent[stp] |= bit;
-                                audio.setDrumStep(stp, state.pattern.drumMask[stp],
-                                                  state.pattern.drumAccent[stp],
-                                                  roundNext ? bit : 0);
+                                // audio.setDrumStep(stp, state.pattern.drumMask[stp],
+                                //                   state.pattern.drumAccent[stp],
+                                //                   roundNext ? bit : 0);
+                                if (roundNext) audio.skipNextStepOnce(DRUM_TRACK, stp, bit);
+                                state.patternDirty = true;
                             }
                         }
                     }
@@ -471,7 +475,8 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
                 cur.note = state.lastEntryNote;
                 audio.noteOn(state.seqTrack, cur.note, 0.75f);
             }
-            audio.setMelodicStep(state.seqTrack, state.seqStep, cur);
+            // audio.setMelodicStep(state.seqTrack, state.seqStep, cur);
+            state.patternDirty = true;
             state.dirty = true;
         }
 
@@ -479,7 +484,8 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
         if (bsEdge) {
             cur.note = 0;
             cur.flags = STEP_NONE;
-            audio.setMelodicStep(state.seqTrack, state.seqStep, cur);
+            // audio.setMelodicStep(state.seqTrack, state.seqStep, cur);
+            state.patternDirty = true;
             state.dirty = true;
         }
 
@@ -488,7 +494,8 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
             for (int i = 0; i < NUM_STEPS; ++i) {
                 state.pattern.melodic[state.seqTrack][i] = {0, 2, STEP_NONE};
             }
-            audio.clearTrack(state.seqTrack);
+            // audio.clearTrack(state.seqTrack);
+            state.patternDirty = true;
             char msg[24]; snprintf(msg, sizeof(msg), "CLEARED T%u", state.seqTrack + 1);
             showToast(state, msg);
         }
@@ -500,7 +507,8 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
                 int nn = static_cast<int>(cur.note) - stepAmt;
                 cur.note = static_cast<uint8_t>(nn < 12 ? 12 : nn);
                 state.lastEntryNote = cur.note;
-                audio.setMelodicStep(state.seqTrack, state.seqStep, cur);
+                // audio.setMelodicStep(state.seqTrack, state.seqStep, cur);
+                state.patternDirty = true;
                 audio.noteOn(state.seqTrack, cur.note, 0.70f);
                 state.dirty = true;
             }
@@ -509,7 +517,8 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
                 int nn = static_cast<int>(cur.note) + stepAmt;
                 cur.note = static_cast<uint8_t>(nn > 108 ? 108 : nn);
                 state.lastEntryNote = cur.note;
-                audio.setMelodicStep(state.seqTrack, state.seqStep, cur);
+                // audio.setMelodicStep(state.seqTrack, state.seqStep, cur);
+                state.patternDirty = true;
                 audio.noteOn(state.seqTrack, cur.note, 0.70f);
                 state.dirty = true;
             }
@@ -517,17 +526,20 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
             // Step modifiers: a=Accent (XOR bit 0), l=Slide (XOR bit 1), k=Gate (cycles 1->2->3->4->1)
             if (charJustPressed('a') && cur.note > 0) {
                 cur.flags ^= STEP_ACCENT;
-                audio.setMelodicStep(state.seqTrack, state.seqStep, cur);
+                // audio.setMelodicStep(state.seqTrack, state.seqStep, cur);
+                state.patternDirty = true;
                 showToast(state, (cur.flags & STEP_ACCENT) ? "ACCENT ON" : "ACCENT OFF", 600);
             }
             if (charJustPressed('l') && cur.note > 0) {
                 cur.flags ^= STEP_SLIDE;
-                audio.setMelodicStep(state.seqTrack, state.seqStep, cur);
+                // audio.setMelodicStep(state.seqTrack, state.seqStep, cur);
+                state.patternDirty = true;
                 showToast(state, (cur.flags & STEP_SLIDE) ? "SLIDE ON" : "SLIDE OFF", 600);
             }
             if (charJustPressed('k') && cur.note > 0) {
                 cur.gate = (cur.gate % 4) + 1;
-                audio.setMelodicStep(state.seqTrack, state.seqStep, cur);
+                // audio.setMelodicStep(state.seqTrack, state.seqStep, cur);
+                state.patternDirty = true;
                 char msg[20]; snprintf(msg, sizeof(msg), "GATE %u%%", cur.gate * 25U);
                 showToast(state, msg, 600);
             }
@@ -540,7 +552,8 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
                     cur.note = static_cast<uint8_t>(midi);
                     state.lastEntryNote = cur.note;
                     state.lastNote = static_cast<int8_t>(midi);
-                    audio.setMelodicStep(state.seqTrack, state.seqStep, cur);
+                    // audio.setMelodicStep(state.seqTrack, state.seqStep, cur);
+                    state.patternDirty = true;
                     audio.noteOn(state.seqTrack, cur.note, 0.75f);
                     state.seqStep = (state.seqStep + 1) % NUM_STEPS;
                     state.dirty = true;
@@ -581,7 +594,8 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
             } else {
                 audio.noteOn(DRUM_TRACK, DRUM_LANE_NOTES[state.drumLane], 0.85f); // Audition hit
             }
-            audio.setDrumStep(state.drumStep, state.pattern.drumMask[state.drumStep], state.pattern.drumAccent[state.drumStep]);
+            // audio.setDrumStep(state.drumStep, state.pattern.drumMask[state.drumStep], state.pattern.drumAccent[state.drumStep]);
+            state.patternDirty = true;
             state.dirty = true;
         }
 
@@ -589,7 +603,8 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
         if (noMod && charJustPressed('a')) {
             state.pattern.drumMask[state.drumStep] |= bit;
             state.pattern.drumAccent[state.drumStep] ^= bit;
-            audio.setDrumStep(state.drumStep, state.pattern.drumMask[state.drumStep], state.pattern.drumAccent[state.drumStep]);
+            // audio.setDrumStep(state.drumStep, state.pattern.drumMask[state.drumStep], state.pattern.drumAccent[state.drumStep]);
+            state.patternDirty = true;
             bool acc = (state.pattern.drumAccent[state.drumStep] & bit) != 0;
             showToast(state, acc ? "DRUM ACCENT ON" : "DRUM ACCENT OFF", 600);
         }
@@ -598,7 +613,8 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
         if (bsEdge) {
             state.pattern.drumMask[state.drumStep] &= ~bit;
             state.pattern.drumAccent[state.drumStep] &= ~bit;
-            audio.setDrumStep(state.drumStep, state.pattern.drumMask[state.drumStep], state.pattern.drumAccent[state.drumStep]);
+            // audio.setDrumStep(state.drumStep, state.pattern.drumMask[state.drumStep], state.pattern.drumAccent[state.drumStep]);
+            state.patternDirty = true;
             state.dirty = true;
         }
 
@@ -608,7 +624,8 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
                 state.pattern.drumMask[s] &= ~bit;
                 state.pattern.drumAccent[s] &= ~bit;
             }
-            audio.clearTrack(DRUM_TRACK, state.drumLane);
+            // audio.clearTrack(DRUM_TRACK, state.drumLane);
+            state.patternDirty = true;
             char msg[24]; snprintf(msg, sizeof(msg), "CLEARED %s", DRUM_LANE_SHORT[state.drumLane]);
             showToast(state, msg);
         }
@@ -759,6 +776,14 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
             if (charJustPressed('[')) adjustSwing(state, audio, -2);
             if (charJustPressed(']')) adjustSwing(state, audio, +2);
         }
+    }
+
+    if (state.patternDirty) { 
+        uint8_t next = 1 - state.audioPatternIdx;  // next buffer to write to
+        state.audioPatterns[next] = state.pattern;  //! copy the whole new pattern to the next buffer
+        audio.setPattern(&state.audioPatterns[next]);   //! tell the audio engine to use the next buffer
+        state.audioPatternIdx = next;     
+        state.patternDirty = false;  
     }
 
     // Save current ASCII key bitmap for the next tick's rising-edge comparison
