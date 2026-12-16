@@ -97,6 +97,18 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
     in.navUp    = in.up    || in.plainPressed(';');
     in.navDown  = in.down  || in.plainPressed('.');
 
+    // When a view is actively capturing typed text (e.g. MENU Save-As filename),
+    // bypass all global hotkeys (`Tab`, `Space`, `Esc`, `-`, `=`, `` ` ``) and route straight to the view.
+    if (state.textInputActive) {
+        const ViewDef& vdef = getViewDef(state.view);
+        if (vdef.onInput) {
+            vdef.onInput(state, audio, in);
+        }
+        actions::commitPatternIfDirty(state, audio);
+        memcpy(_prevCharDown, curCharDown, sizeof(_prevCharDown));
+        return;
+    }
+
     // Context Help Overlay toggle with ` (backtick)
     if (!in.fn && in.keyPressed('`')) {
         state.showHelp = !state.showHelp;

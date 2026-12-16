@@ -320,16 +320,13 @@ void synthOnDraw(M5Canvas& canvas, const UiPalette& pal,
                           tr.adsrOverride, tCol, static_cast<int8_t>(state.adsrStage));
     }
 
-    // Bottom System / Audio Telemetry Strip (y = 100..118)
+    // Bottom Quick Status & Controls Strip (y = 100..118; full DSP/RAM/SD live in MENU)
     ui::drawCard(canvas, pal, 4, 100, 232, 18, pal.border, 3);
     uint8_t sIdx = (state.syncMode < SYNC_COUNT) ? static_cast<uint8_t>(state.syncMode) : 0;
     char sys[56];
-    snprintf(sys, sizeof(sys), "SWG:%u%% SYN:%s DSP:%lu/%luu RAM:%luK",
+    snprintf(sys, sizeof(sys), "SWG:%u%%  SYN:%s  ':Eng  v:Pg  BS:Rst",
              state.swingPct,
-             SYNC_NAMES[sIdx],
-             static_cast<unsigned long>(tel.renderUs),
-             static_cast<unsigned long>(tel.blockUs),
-             static_cast<unsigned long>(tel.freeHeapBytes / 1024U));
+             SYNC_NAMES[sIdx]);
     canvas.setTextColor(pal.cyan);
     canvas.drawString(sys, 8, 105);
 }

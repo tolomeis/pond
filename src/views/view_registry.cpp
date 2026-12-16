@@ -74,7 +74,7 @@ static const ViewDef kViews[VIEW_COUNT] = {
             "FLT: q/w Cut a/s Res x:Type Sh+x:Rst",
             "ENV: q/w A e/r D a/s S d/f R BS:Rst"
         },
-        true,
+        false,
         views::synthOnInput,
         views::synthOnDraw
     },
@@ -91,6 +91,20 @@ static const ViewDef kViews[VIEW_COUNT] = {
         true,
         views::mixOnInput,
         views::mixOnDraw
+    },
+    {
+        VIEW_MENU,
+        "MN",
+        "MENU",
+        {
+            "; / .     : Scroll Menu / File list",
+            ", / / ENT : Adjust setting / Open",
+            "Save      : Type name + ENT (ESC:Bk)",
+            "Load      : ENT Load / 2xDEL Delete"
+        },
+        true,
+        views::menuOnInput,
+        views::menuOnDraw
     }
 };
 

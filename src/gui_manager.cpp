@@ -106,26 +106,26 @@ void GuiManager::drawTopBar(const DawState& state, const AudioTelemetry& telemet
         _canvas.drawString("POND", 6, 5);
     }
 
-    // Pocket-style dot pager + highlighted active view pill (scales cleanly to 7-8+ views)
-    int tabX = 39;
+    // Pocket-style dot pager + highlighted active view pill (scales cleanly to 7-8 views)
+    int tabX = 38;
     for (int i = 0; i < VIEW_COUNT; ++i) {
         const ViewDef& vd = getViewDef(static_cast<ViewMode>(i));
         bool active = (static_cast<int>(state.view) == i);
         if (active) {
             const char* lbl = vd.fullName;
             int len = static_cast<int>(strlen(lbl));
-            int pillW = len * 6 + 6;
-            if (pillW < 24) pillW = 24;
-            if (pillW > 36) pillW = 36;
+            int pillW = len * 6 + 4;
+            if (pillW < 22) pillW = 22;
+            if (pillW > 34) pillW = 34;
             _canvas.fillRoundRect(tabX, 2, pillW, 13, 3, _pal.border);
             _canvas.drawFastHLine(tabX + 2, 14, pillW - 4, _pal.cyan);
             _canvas.setTextColor(_pal.text);
             _canvas.drawString(lbl, tabX + (pillW - len * 6) / 2, 5);
-            tabX += pillW + 3;
+            tabX += pillW + 2;
         } else {
-            // Subtle tactile pill-dot for inactive views
-            _canvas.fillRoundRect(tabX + 1, 7, 4, 4, 1, _pal.muted);
-            tabX += 7;
+            // Subtle tactile pill-dot for inactive views (6 px pitch)
+            _canvas.fillRoundRect(tabX + 1, 7, 3, 4, 1, _pal.muted);
+            tabX += 6;
         }
     }
 

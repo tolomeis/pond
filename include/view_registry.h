@@ -69,5 +69,9 @@ void mixOnInput(DawState& state, AudioEngine& audio, const InputFrame& in);
 void mixOnDraw(M5Canvas& canvas, const UiPalette& pal,
                const DawState& state, const AudioTelemetry& tel);
 
+void menuOnInput(DawState& state, AudioEngine& audio, const InputFrame& in);
+void menuOnDraw(M5Canvas& canvas, const UiPalette& pal,
+                const DawState& state, const AudioTelemetry& tel);
+
 } // namespace views
 } // namespace pond

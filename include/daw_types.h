@@ -75,6 +75,7 @@ enum ViewMode : uint8_t {
     VIEW_BANK,      // 8-slot pattern bank (enable/skip, queue, loop-1, copy/paste)
     VIEW_SYNTH,     // Per-track engine/patch selector + Filter Curve & Amp ADSR
     VIEW_MIX,       // 4-channel vertical mixer (Volume, Mute, Solo)
+    VIEW_MENU,      // General settings, SD Card Save/Load, and system diagnostics
     VIEW_COUNT
 };
 
@@ -316,6 +317,9 @@ struct DawState {
     SyncMode syncMode = SYNC_OFF;       // External Grove G1 PO-SYNC pulse output (Off / G1)
     bool liveRec = false;               // Armed quantized live recording in PLAY view
     bool showHelp = false;              // True when the context-aware (` key) Help overlay is open
+    bool textInputActive = false;       // True while typing a filename in MENU (suspends global hotkeys)
+    uint8_t lcdBrightness = 200;        // LCD backlight brightness (40..255)
+    char projectName[20] = "timevortex"; // Active project stem (saved as `/pond/<name>.pnd`)
 
     // Per-view cursor positions
     uint8_t seqTrack = 0;               // Selected melodic row (0..2) in SEQ view

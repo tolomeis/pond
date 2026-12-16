@@ -27,11 +27,16 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
+// for sd
+#include <SPI.h>
+#include <SD.h>
+
 #include "daw_types.h"
 #include "audio_engine.h"
 #include "input_manager.h"
 #include "gui_manager.h"
 #include "boot_splash.h"
+#include "sd_storage.h"
 
 namespace {
 
@@ -77,25 +82,28 @@ void setup() {
     // Load default 4 tracks (Juno Lead, Juno Bass, DX7 Keys, 808 Drums) + demo groove
     pond::initDefaultDawState(gDaw);
 
-    // Pixel-art splash screen (65-byte Flash bitmap, 0 bytes RAM) + compact diagnostic footer
+    // Pixel-art splash screen (65-byte Flash bitmap, 0 bytes RAM) shown immediately at power-on
     M5Cardputer.Display.setRotation(1);
-    M5Cardputer.Display.setBrightness(200);
+    M5Cardputer.Display.setBrightness(gDaw.lcdBrightness);
     pond::drawBootSplash(M5Cardputer.Display, -6);
-
     const uint32_t splashStartMs = millis();
+
+    // Start GUI sprite first (32.4 KB contiguous SRAM), then keyboard, SD card, and Core 0 audio task
+    bool guiOk = gGui.begin();
+    gInput.begin();
+    bool sdOk = pond::storage::initSd();
+
     char bootLine[48];
-    snprintf(bootLine, sizeof(bootLine), "AMY SYNTH  B%d  %s  %luK",
+    snprintf(bootLine, sizeof(bootLine), "AMY  B%d  %s  SD:%s  %luK",
              static_cast<int>(M5.getBoard()),
              resetReasonStr(esp_reset_reason()),
+             sdOk ? "OK" : "--",
              static_cast<unsigned long>(ESP.getFreeHeap() / 1024U));
     M5Cardputer.Display.setTextSize(1);
     M5Cardputer.Display.setTextDatum(top_center);
     M5Cardputer.Display.setTextColor(TFT_DARKGREY);
     M5Cardputer.Display.drawString(bootLine, pond::SCREEN_W / 2, 114);
 
-    // Start GUI sprite first (32.4 KB contiguous SRAM), then keyboard driver, then Core 0 audio task
-    bool guiOk = gGui.begin();
-    gInput.begin();
     bool audioOk = gAudio.begin(gDaw);
     if (!guiOk || !audioOk) {
         char errLine[40];
