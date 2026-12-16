@@ -30,7 +30,7 @@ static constexpr uint8_t DRUM_TRACK = 3;      // Track 3 is the TR-808 drum kit 
 static constexpr int NUM_DRUM_LANES = 8;      // Track 3 has 8 simultaneous drum lanes
 static constexpr int NUM_STEPS = 16;          // 16th-note steps per bar
 static constexpr int PO_SYNC_GPIO_PIN = 1;    // Cardputer ADV Grove Port A G1 (2 PPQN sync out)
-
+static constexpr uint8_t NUM_PATTERNS = 8;
 /**
  * @brief GM MIDI note numbers for each of the 8 drum lanes in AMY's built-in
  *        808 drum kit (patch 258 loaded on AMY synth channel 10).
@@ -125,6 +125,7 @@ struct Pattern {
     MelodicStep melodic[NUM_MELODIC_TRACKS][NUM_STEPS];
     uint8_t drumMask[NUM_STEPS] = {0};    // Bit `l` set => drum lane `l` hits on this step
     uint8_t drumAccent[NUM_STEPS] = {0};  // Bit `l` set => drum lane `l` is accented
+    bool enabled = false;                 // True = this pattern is enabled for playback (otherwise skipped)
 };
 
 /**
@@ -278,6 +279,7 @@ struct AudioTelemetry {
     volatile uint8_t trackPulse[NUM_TRACKS]; // Per-track activity LED brightness (0..255)
     volatile uint32_t freeHeapBytes;       // Snapshot of remaining internal SRAM after AMY boot
     volatile uint8_t bootStage;            // Core 0 startup milestone (0..5)
+    volatile uint8_t playingPattern;        // Pattern index currently playing (0..NUM_PATTERNS-1)
 };
 
 /** @brief Packs `(step, frac)` into a single 16-bit word for atomic cross-core reads. */
@@ -294,6 +296,13 @@ inline uint8_t telemetryStep(const AudioTelemetry& t) {
 inline uint8_t telemetryStepFrac(const AudioTelemetry& t) {
     return static_cast<uint8_t>(t.stepPos & 0xFF);
 }
+
+
+/** @brief Fixed 8-slot pattern bank (wrapped in a struct so it can be copied with `=` and indexed safely). */
+struct PatternBank {
+    Pattern slots[NUM_PATTERNS];
+};
+
 
 /** @brief Full UI, cursor, and editing state owned exclusively by Core 1. */
 struct DawState {
@@ -318,13 +327,24 @@ struct DawState {
     uint8_t lastEntryNote = 60;         // Last note entered in SEQ (reused by Enter toggle)
 
     TrackConfig tracks[NUM_TRACKS];
-    Pattern pattern;                    // Shared sequencer pattern between cores
-    //? we keep this for now so we don't need to change too much code but i think we can remove it later and just write to the shared patterns
-    //? but at some point we will have pattern banks, so maybe we need this?
-    Pattern audioPatterns[2];           // Double-buffered pattern
-    uint8_t audioPatternIdx = 0;        // Double-buffering index (0 or 1) for Core 0 to read and Core 1 to write
+    // Core 1 always edits `editBank`, then `commitPatternIfDirty()` copies it into the
+    // inactive `patterns[1 - patternIdx]` slot and atomically swaps Core 0's pointer.
+    PatternBank editBank;                // Core 1 working copy of the 8-pattern bank
+    PatternBank patterns[2];             // Double-buffered pattern bank read by Core 0
+    uint8_t patternIdx = 0;              // Buffer index (0 or 1) currently live on Core 0
+    // uint8_t patternEnabledMask = 0x00;  // Bit `p` set => pattern `p` is enabled for playback (0..7) //!  we use bool inside Pattern. Better? Worse? who knows
+
+    uint8_t currentEditPattern = 0;
+    uint8_t currentPlayPattern = 0;
+    int8_t queuedPattern = -1;           // Pattern queued for next bar boundary (0..7, or -1 if none)
+
+    bool loopSinglePattern = false;      // True = loop only the current pattern, false = loop all enabled patterns
+    Pattern& activePattern()             { return editBank.slots[currentEditPattern]; }
+    const Pattern& activePattern() const { return editBank.slots[currentEditPattern]; }
+    Pattern clipboard;
+    bool clipboardValid = false;       // True if the clipboard has a valid pattern to paste
     bool patternDirty = false;          // True if Core 1 has modified the back buffer and wants Core 0 to swap buffers
-    
+
     uint8_t pressedNotes[128] = {0};    // 1 while a MIDI note is physically held on keyboard
     int8_t lastNote = -1;               // Most recently triggered MIDI note (-1 = none yet)
     char toastText[32] = {0};           // Temporary status banner message in bottom strip
@@ -350,22 +370,22 @@ inline void initDefaultDawState(DawState& s) {
     // Start from a clean slate
     for (int t = 0; t < NUM_MELODIC_TRACKS; ++t) {
         for (int i = 0; i < NUM_STEPS; ++i) {
-            s.pattern.melodic[t][i] = {0, 2, STEP_NONE};
+            s.activePattern().melodic[t][i] = {0, 2, STEP_NONE};
         }
     }
     for (int i = 0; i < NUM_STEPS; ++i) {
-        s.pattern.drumMask[i] = 0;
-        s.pattern.drumAccent[i] = 0;
+        s.activePattern().drumMask[i] = 0;
+        s.activePattern().drumAccent[i] = 0;
     }
 
     // T1 LEAD: Eerie Radiophonic sci-fi melody in E minor (B4 -> C5 glide-> B4 -> A4 -> G4 -> E4)
     // TB-303 slide convention: STEP_SLIDE on step N ties & glides FROM step N INTO step N+1.
-    s.pattern.melodic[0][0]  = {71, 4, STEP_ACCENT};              // B4
-    s.pattern.melodic[0][3]  = {72, 2, STEP_SLIDE};               // C5 -> glides into B4@4
-    s.pattern.melodic[0][4]  = {71, 4, STEP_ACCENT};              // B4
-    s.pattern.melodic[0][8]  = {69, 3, STEP_NONE};                // A4
-    s.pattern.melodic[0][10] = {67, 2, STEP_NONE};                // G4
-    s.pattern.melodic[0][12] = {64, 4, STEP_ACCENT};              // E4
+    s.activePattern().melodic[0][0]  = {71, 4, STEP_ACCENT};              // B4
+    s.activePattern().melodic[0][3]  = {72, 2, STEP_SLIDE};               // C5 -> glides into B4@4
+    s.activePattern().melodic[0][4]  = {71, 4, STEP_ACCENT};              // B4
+    s.activePattern().melodic[0][8]  = {69, 3, STEP_NONE};                // A4
+    s.activePattern().melodic[0][10] = {67, 2, STEP_NONE};                // G4
+    s.activePattern().melodic[0][12] = {64, 4, STEP_ACCENT};              // E4
 
     // T2 BASS: Iconic galloping E-minor Radiophonic ostinato (E2-E2-E2 ... G2-E2-D2)
     static const uint8_t BASS_NOTES[NUM_STEPS] = {
@@ -376,20 +396,20 @@ inline void initDefaultDawState(DawState& s) {
     };
     for (int i = 0; i < NUM_STEPS; ++i) {
         if (BASS_NOTES[i] > 0) {
-            s.pattern.melodic[1][i].note = BASS_NOTES[i];
-            s.pattern.melodic[1][i].gate = (i % 4 == 0) ? 3 : 2;
+            s.activePattern().melodic[1][i].note = BASS_NOTES[i];
+            s.activePattern().melodic[1][i].gate = (i % 4 == 0) ? 3 : 2;
             uint8_t fl = STEP_NONE;
             if (i % 4 == 0) fl |= STEP_ACCENT;
             if (i == 10 || i == 14) fl |= STEP_SLIDE; // Glide 10->11 (E2->G2) and 14->15 (D2->E2)
-            s.pattern.melodic[1][i].flags = fl;
+            s.activePattern().melodic[1][i].flags = fl;
         }
     }
 
     // T3 KEYS: Shimmering Time-Vortex clock chimes
-    s.pattern.melodic[2][2]  = {76, 2, STEP_NONE};   // E5
-    s.pattern.melodic[2][6]  = {71, 2, STEP_NONE};   // B4
-    s.pattern.melodic[2][10] = {79, 2, STEP_ACCENT}; // G5
-    s.pattern.melodic[2][14] = {78, 2, STEP_NONE};   // F#5
+    s.activePattern().melodic[2][2]  = {76, 2, STEP_NONE};   // E5
+    s.activePattern().melodic[2][6]  = {71, 2, STEP_NONE};   // B4
+    s.activePattern().melodic[2][10] = {79, 2, STEP_ACCENT}; // G5
+    s.activePattern().melodic[2][14] = {78, 2, STEP_NONE};   // F#5
 
     // T4 808 Drums: Galloping electronic pulse (bit0=BD,1=SD,2=CP,3=CH,4=OH,5=LT,6=CB,7=MA)
     static const uint8_t DRUMS[NUM_STEPS] = {
@@ -399,13 +419,15 @@ inline void initDefaultDawState(DawState& s) {
         0b00001110, 0b00000000, 0b00010000, 0b00001000
     };
     for (int i = 0; i < NUM_STEPS; ++i) {
-        s.pattern.drumMask[i] = DRUMS[i];
+        s.activePattern().drumMask[i] = DRUMS[i];
         if (i == 0 || i == 4 || i == 8 || i == 12) {
-            s.pattern.drumAccent[i] = DRUMS[i] & 0b00000111;
+            s.activePattern().drumAccent[i] = DRUMS[i] & 0b00000111;
         }
     }
 
-    s.audioPatterns[0] = s.pattern;
+    s.activePattern().enabled = true; // Only pattern 0 is enabled for playback at boot
+    s.patterns[0] = s.editBank;       // Sync Core 0's initial live buffer before AudioEngine::begin()
+    s.patternIdx = 0;
 }
 
 } // namespace pond

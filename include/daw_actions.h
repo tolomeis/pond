@@ -44,8 +44,32 @@ void adjustMasterVol(DawState& state, AudioEngine& audio, float delta);
 /** @brief Toggles Grove G1 PO-SYNC clock output (`SYNC_OFF` <-> `SYNC_PO_G1`) and shows a toast. */
 void toggleSyncMode(DawState& state, AudioEngine& audio);
 
-/** @brief Publishes Core 1's modified `state.pattern` to Core 0 via the double-buffered pattern swap. */
+/** @brief Publishes Core 1's modified `state.editBank` to Core 0 via the double-buffered swap. */
 void commitPatternIfDirty(DawState& state, AudioEngine& audio);
+
+/** @brief Selects which pattern slot (0..NUM_PATTERNS-1) Core 1 is viewing/editing in SEQ/DRUM. */
+void selectEditPattern(DawState& state, uint8_t idx);
+
+/** @brief Toggles a pattern slot's enabled flag (refuses to disable the last remaining active slot). */
+void togglePatternEnabled(DawState& state, uint8_t idx);
+
+/** @brief Queues a pattern slot for next bar boundary (or cancels if already queued). */
+void queuePattern(DawState& state, AudioEngine& audio, uint8_t idx);
+
+/** @brief Toggles single-pattern loop lock (Cycle enabled slots <-> Loop-One). */
+void toggleLoopSingle(DawState& state, AudioEngine& audio);
+
+/** @brief Copies pattern slot `idx` into `state.clipboard`. */
+void copyPattern(DawState& state, uint8_t idx);
+
+/** @brief Pastes `state.clipboard` into pattern slot `idx` (preserving its enabled flag). */
+void pastePattern(DawState& state, uint8_t idx);
+
+/** @brief Clears all melodic and drum steps in pattern slot `idx` (preserving its enabled flag). */
+void clearPattern(DawState& state, uint8_t idx);
+
+/** @brief Syncs `state.currentPlayPattern` and `state.queuedPattern` from Core 0. */
+void syncPlayingPattern(DawState& state, const AudioEngine& audio);
 
 } // namespace actions
 } // namespace pond

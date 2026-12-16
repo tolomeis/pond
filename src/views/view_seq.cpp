@@ -33,7 +33,7 @@ void seqOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
         state.dirty = true;
     }
 
-    MelodicStep& cur = state.pattern.melodic[state.seqTrack][state.seqStep];
+    MelodicStep& cur = state.activePattern().melodic[state.seqTrack][state.seqStep];
 
     // Enter toggles step on/off (re-inserts `lastEntryNote` when toggling back on)
     if (in.enter) {
@@ -59,7 +59,7 @@ void seqOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
     // Fn+Backspace (Del) wipes all 16 steps of the selected melodic track
     if (in.del) {
         for (int i = 0; i < NUM_STEPS; ++i) {
-            state.pattern.melodic[state.seqTrack][i] = {0, 2, STEP_NONE};
+            state.activePattern().melodic[state.seqTrack][i] = {0, 2, STEP_NONE};
         }
         state.patternDirty = true;
         char msg[24];
@@ -128,7 +128,7 @@ void seqOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
 void seqOnDraw(M5Canvas& canvas, const UiPalette& pal,
                const DawState& state, const AudioTelemetry& tel) {
     // Top step inspector strip
-    const MelodicStep& cur = state.pattern.melodic[state.seqTrack][state.seqStep];
+    const MelodicStep& cur = state.activePattern().melodic[state.seqTrack][state.seqStep];
     char nStr[8], info[48];
     formatMidiNote(cur.note, nStr, sizeof(nStr));
     snprintf(info, sizeof(info), "T%u S%02u %-3s G:%u%% %s%s",
@@ -162,7 +162,7 @@ void seqOnDraw(M5Canvas& canvas, const UiPalette& pal,
 
         for (int s = 0; s < NUM_STEPS; ++s) {
             int px = gridX + s * cellW + (s / 4) * 3;
-            const MelodicStep& ms = state.pattern.melodic[t][s];
+            const MelodicStep& ms = state.activePattern().melodic[t][s];
             bool on = ms.note > 0;
             bool isCursor = (t == state.seqTrack && s == state.seqStep);
             bool isHead = (tel.playing && telemetryStep(tel) == s);
@@ -203,7 +203,7 @@ void seqOnDraw(M5Canvas& canvas, const UiPalette& pal,
     canvas.drawString("DR", 6, dy + 1);
     for (int s = 0; s < NUM_STEPS; ++s) {
         int px = gridX + s * cellW + (s / 4) * 3;
-        bool hit = state.pattern.drumMask[s] != 0;
+        bool hit = state.activePattern().drumMask[s] != 0;
         bool isHead = (tel.playing && telemetryStep(tel) == s);
         canvas.fillRect(px, dy, cellW - 1, 8, hit ? pal.coral : pal.card);
         if (isHead) canvas.drawRect(px, dy, cellW - 1, 8, pal.text);

@@ -30,6 +30,7 @@ void InputManager::begin() {
 
 void InputManager::update(DawState& state, AudioEngine& audio) {
     M5Cardputer.update();
+    actions::syncPlayingPattern(state, audio);
     M5Cardputer.Keyboard.updateKeyList();
     M5Cardputer.Keyboard.updateKeysState();
 

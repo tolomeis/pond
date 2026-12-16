@@ -157,11 +157,123 @@ void toggleSyncMode(DawState& state, AudioEngine& audio) {
 
 void commitPatternIfDirty(DawState& state, AudioEngine& audio) {
     if (!state.patternDirty) return;
-    uint8_t next = 1 - state.audioPatternIdx;
-    state.audioPatterns[next] = state.pattern;
-    audio.setPattern(&state.audioPatterns[next]);
-    state.audioPatternIdx = next;
+    uint8_t next = 1 - state.patternIdx;
+    state.patterns[next] = state.editBank; // Copy full 8-slot bank into the inactive buffer
+    audio.setPatternBank(&state.patterns[next]);
+    state.patternIdx = next;
     state.patternDirty = false;
+}
+
+void selectEditPattern(DawState& state, uint8_t idx) {
+    if (idx >= NUM_PATTERNS) return;
+    state.currentEditPattern = idx;
+    char msg[24];
+    snprintf(msg, sizeof(msg), "EDIT: P%u", idx + 1U);
+    showToast(state, msg, 750);
+}
+
+void togglePatternEnabled(DawState& state, uint8_t idx) {
+    if (idx >= NUM_PATTERNS) return;
+    Pattern& slot = state.editBank.slots[idx];
+
+    if (slot.enabled) {
+        // Count active slots so we never leave the bank with zero enabled patterns
+        uint8_t activeCount = 0;
+        for (uint8_t i = 0; i < NUM_PATTERNS; ++i) {
+            if (state.editBank.slots[i].enabled) ++activeCount;
+        }
+        if (activeCount <= 1) {
+            showToast(state, "NEED 1 ACTIVE", 900);
+            return;
+        }
+    }
+
+    slot.enabled = !slot.enabled;
+    state.patternDirty = true;
+    char msg[24];
+    snprintf(msg, sizeof(msg), "P%u %s", idx + 1U, slot.enabled ? "ENABLED" : "SKIPPED");
+    showToast(state, msg, 750);
+}
+
+void queuePattern(DawState& state, AudioEngine& audio, uint8_t idx) {
+    if (idx >= NUM_PATTERNS) return;
+    if (state.queuedPattern == static_cast<int8_t>(idx)) {
+        // Pressing queue on the already-queued slot cancels the pending jump
+        state.queuedPattern = -1;
+        audio.setQueuedPattern(-1);
+        showToast(state, "QUEUE CANCELLED", 700);
+        return;
+    }
+
+    state.queuedPattern = static_cast<int8_t>(idx);
+    audio.setQueuedPattern(state.queuedPattern);
+    char msg[24];
+    snprintf(msg, sizeof(msg), "QUEUED -> P%u", idx + 1U);
+    showToast(state, msg, 800);
+}
+
+void toggleLoopSingle(DawState& state, AudioEngine& audio) {
+    state.loopSinglePattern = !state.loopSinglePattern;
+    audio.setLoopSingle(state.loopSinglePattern);
+    showToast(state, state.loopSinglePattern ? "MODE: LOOP 1" : "MODE: CYCLE", 800);
+}
+
+void copyPattern(DawState& state, uint8_t idx) {
+    if (idx >= NUM_PATTERNS) return;
+    state.clipboard = state.editBank.slots[idx];
+    state.clipboardValid = true;
+    char msg[24];
+    snprintf(msg, sizeof(msg), "COPIED P%u", idx + 1U);
+    showToast(state, msg, 750);
+}
+
+void pastePattern(DawState& state, uint8_t idx) {
+    if (idx >= NUM_PATTERNS) return;
+    if (!state.clipboardValid) {
+        showToast(state, "CLIPBOARD EMPTY", 800);
+        return;
+    }
+    bool keepEnabled = state.editBank.slots[idx].enabled;
+    state.editBank.slots[idx] = state.clipboard;
+    state.editBank.slots[idx].enabled = keepEnabled;
+    state.patternDirty = true;
+    char msg[24];
+    snprintf(msg, sizeof(msg), "PASTED -> P%u", idx + 1U);
+    showToast(state, msg, 800);
+}
+
+void clearPattern(DawState& state, uint8_t idx) {
+    if (idx >= NUM_PATTERNS) return;
+    Pattern& p = state.editBank.slots[idx];
+    for (int t = 0; t < NUM_MELODIC_TRACKS; ++t) {
+        for (int s = 0; s < NUM_STEPS; ++s) {
+            p.melodic[t][s] = {0, 2, STEP_NONE};
+        }
+    }
+    for (int s = 0; s < NUM_STEPS; ++s) {
+        p.drumMask[s] = 0;
+        p.drumAccent[s] = 0;
+    }
+    state.patternDirty = true;
+    char msg[24];
+    snprintf(msg, sizeof(msg), "CLEARED P%u", idx + 1U);
+    showToast(state, msg, 800);
+}
+
+void syncPlayingPattern(DawState& state, const AudioEngine& audio) {
+    uint8_t live = audio.telemetry().playingPattern;
+    if (live >= NUM_PATTERNS) live = 0;
+    if (live != state.currentPlayPattern) {
+        state.currentPlayPattern = live;
+        state.dirty = true;
+    }
+
+    // Core 0's atomic `_queuedPattern` is the single source of truth (clears cleanly even if re-queueing same slot)
+    int8_t q = audio.queuedPattern();
+    if (q != state.queuedPattern) {
+        state.queuedPattern = q;
+        state.dirty = true;
+    }
 }
 
 } // namespace actions

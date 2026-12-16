@@ -149,19 +149,21 @@ void playOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
                         uint8_t stp = roundNext
                             ? static_cast<uint8_t>((curStp + 1) % NUM_STEPS)
                             : curStp;
+                        uint8_t recPatIdx = (tel.playingPattern < NUM_PATTERNS) ? tel.playingPattern : 0;
+                        Pattern& recPat = state.editBank.slots[recPatIdx];
                         if (state.activeTrack < NUM_MELODIC_TRACKS) {
                             MelodicStep ms = {
                                 static_cast<uint8_t>(midi),
                                 2,
                                 in.shift ? STEP_ACCENT : STEP_NONE
                             };
-                            state.pattern.melodic[state.activeTrack][stp] = ms;
+                            recPat.melodic[state.activeTrack][stp] = ms;
                             if (roundNext) audio.skipNextStepOnce(state.activeTrack, stp);
                             state.patternDirty = true;
                         } else if (drumLane >= 0) {
                             uint8_t bit = static_cast<uint8_t>(1U << drumLane);
-                            state.pattern.drumMask[stp] |= bit;
-                            if (in.shift) state.pattern.drumAccent[stp] |= bit;
+                            recPat.drumMask[stp] |= bit;
+                            if (in.shift) recPat.drumAccent[stp] |= bit;
                             if (roundNext) audio.skipNextStepOnce(DRUM_TRACK, stp, bit);
                             state.patternDirty = true;
                         }
@@ -233,14 +235,18 @@ void playOnDraw(M5Canvas& canvas, const UiPalette& pal,
     canvas.setTextColor(pal.amber);
     canvas.drawString(buf, rx + 53, ry + 6);
 
+    const Pattern& previewPat = (tel.playing && tel.playingPattern < NUM_PATTERNS)
+        ? state.editBank.slots[tel.playingPattern]
+        : state.activePattern();
+
     for (int s = 0; s < NUM_STEPS; ++s) {
         int col = s % 8;
         int row = s / 8;
         int px = rx + 5 + col * 10 + (col >= 4 ? 3 : 0);
         int py = ry + 21 + row * 12;
         bool hasHit = (state.activeTrack < NUM_MELODIC_TRACKS)
-            ? (state.pattern.melodic[state.activeTrack][s].note > 0)
-            : (state.pattern.drumMask[s] != 0);
+            ? (previewPat.melodic[state.activeTrack][s].note > 0)
+            : (previewPat.drumMask[s] != 0);
         bool isHead = (tel.playing && telemetryStep(tel) == s);
         canvas.fillRect(px, py, 8, 9, hasHit ? tCol : pal.bg);
         canvas.drawRect(px, py, 8, 9, isHead ? pal.text : pal.border);

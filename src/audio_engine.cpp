@@ -126,7 +126,11 @@ bool AudioEngine::begin(const DawState& initialState) {
         _tracks[t] = initialState.tracks[t];
     }
     // _pattern = initialState.pattern;
-    _patternPtr.store(&initialState.audioPatterns[initialState.audioPatternIdx], std::memory_order_release);
+    _patternBankPtr.store(&initialState.patterns[initialState.patternIdx], std::memory_order_release);
+    _queuedPattern.store(initialState.queuedPattern, std::memory_order_release);
+    _loopSingle.store(initialState.loopSinglePattern, std::memory_order_release);
+    _currentPlayPattern = initialState.currentPlayPattern;
+    _telemetry.playingPattern = _currentPlayPattern;
 
     _bpm = initialState.bpm;
     _swingPct = initialState.swingPct;
@@ -179,8 +183,16 @@ bool AudioEngine::begin(const DawState& initialState) {
     return ok == pdPASS;
 }
 
-void AudioEngine::setPattern(const Pattern* pat) {
-    _patternPtr.store(pat, std::memory_order_release);
+void AudioEngine::setPatternBank(const PatternBank* pat) {
+    _patternBankPtr.store(pat, std::memory_order_release);
+}
+
+void AudioEngine::setQueuedPattern(int8_t queuedPat) {
+    _queuedPattern.store(queuedPat, std::memory_order_release);
+}
+
+void AudioEngine::setLoopSingle(bool loop) {
+    _loopSingle.store(loop, std::memory_order_release);
 }
 
 // =============================================================================
@@ -772,6 +784,7 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
                 for (uint8_t t = 0; t < NUM_MELODIC_TRACKS; ++t) {
                     _seqSlideFromPrev[t] = false;
                 }
+                advancePattern(false, false);
                 triggerStep(0);
             } else {
                 clearSyncPulse();
@@ -898,6 +911,31 @@ double AudioEngine::stepDurationSamples(uint8_t step) const {
     return base * ratio;
 }
 
+void AudioEngine::advancePattern(bool advance, bool loop) {
+    const PatternBank* patBank = _patternBankPtr.load(std::memory_order_acquire);
+    if (!patBank) return;
+
+    // Atomically read and clear the queued pattern in one step (no race window if Core 1 writes in between!)
+    const int8_t queuedPattern = _queuedPattern.exchange(-1, std::memory_order_acq_rel);
+    if (queuedPattern >= 0 && queuedPattern < NUM_PATTERNS) {
+        // Explicit >= 0 check: 0 is a valid pattern (P1), while -1 means "nothing queued"
+        _currentPlayPattern = static_cast<uint8_t>(queuedPattern);
+    } else if (loop) {
+        return;
+    } else if (advance) {
+        for (uint8_t i = 0; i < NUM_PATTERNS; ++i) {
+            uint8_t nextPIdx = static_cast<uint8_t>((_currentPlayPattern + i + 1) % NUM_PATTERNS);
+            //! this also means that when all patterns are disabled, we will keep playing the current pattern forever.
+            //! we can live with that
+            if (patBank->slots[nextPIdx].enabled) {
+                _currentPlayPattern = nextPIdx;
+                break;
+            }
+        }
+    }
+    _telemetry.playingPattern = _currentPlayPattern;
+}
+
 /**
  * @brief Triggers all melodic notes, drum hits, and PO-SYNC clock pulses scheduled on `step` (0..15).
  */
@@ -905,10 +943,10 @@ void AudioEngine::triggerStep(uint8_t step) {
     _telemetry.stepPos = packStepPos(step, 0);
     const double stepSamples = stepDurationSamples(step);
 
-
-    // load pattern
-    const Pattern* pat = _patternPtr.load(std::memory_order_acquire);
-    if (!pat) return;
+    //! at start of this function, _currentPlayPattern should already be set.
+    const PatternBank* patBank = _patternBankPtr.load(std::memory_order_acquire);
+    if (!patBank) return;
+    const Pattern* pat = &patBank->slots[_currentPlayPattern];
     // -------------------------------------------------------------------------
     // Melodic Tracks 0..2 (LEAD, BASS, KEYS) — TB-303 slide convention
     // -------------------------------------------------------------------------
@@ -1053,6 +1091,7 @@ void AudioEngine::advanceSequencer(uint32_t samplesRendered) {
     while (_sampleAccum >= curLen) {
         _sampleAccum -= curLen;
         _currentStep = (_currentStep + 1) % NUM_STEPS;
+        if (!_currentStep) advancePattern(true, _loopSingle.load(std::memory_order_relaxed)); // advance at bar wrap (step 0)
         triggerStep(_currentStep);
         curLen = stepDurationSamples(_currentStep);
     }

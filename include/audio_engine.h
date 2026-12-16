@@ -106,8 +106,20 @@ public:
     /** @brief Sets a unified synth parameter (`PARAM_CUTOFF`, `PARAM_RESONANCE`, `PARAM_FILTER_TYPE`, ...). */
     void setSynthParam(uint8_t track, SynthParam param, float value);
 
-    /** @brief Sets the active 16-step melodic + drum pattern (double-buffered between cores). */
-    void setPattern(const Pattern* pat);
+    /** @brief Sets the active 8-slot pattern bank (double-buffered between cores). */
+    void setPatternBank(const PatternBank* pat);
+
+    /** @brief Queues a pattern index (0..7, or -1 to cancel) to switch to at the next bar. */
+    void setQueuedPattern(int8_t pat);
+
+    /** @brief Returns the currently pending queued pattern on Core 0 (-1 if none). */
+    int8_t queuedPattern() const { return _queuedPattern.load(std::memory_order_relaxed); }
+
+    /** @brief Sets single-pattern loop lock (true = repeat current slot, false = cycle enabled slots). */
+    void setLoopSingle(bool loop);
+
+    //! we don't need this because we can just write to the pattern directly and it will be reflected in the pattern bank
+    // void enablePattern(uint8_t patternIdx, bool enabled);
 
     /** @brief Skips the next step for a melodic track (we need this to suppress flams during Live REC). */
     void skipNextStepOnce(uint8_t track, uint8_t step, uint8_t drumLaneMask = 0);
@@ -179,6 +191,8 @@ private:
     /** @brief Fires all melodic notes, drum hits, and (if enabled) Grove G1 PO-SYNC pulse for `step` (0..15). */
     void triggerStep(uint8_t step);
 
+    /** @brief Advances to the next pattern in the bank, if enabled. */
+    void advancePattern(bool advance, bool loop);
     /** @brief Sends note-off to AMY for whichever sequencer note is currently held on melodic `track`. */
     void releaseSeqNote(uint8_t track);
 
@@ -224,7 +238,11 @@ private:
     FactoryAdsr _factoryAdsr[NUM_MELODIC_TRACKS];               ///< Factory osc 0 amp envelope per melodic track.
     bool _pendingFilterSnapshot[NUM_MELODIC_TRACKS] = {false, false, false}; ///< Capture after next `amy_update()`.
     // Pattern _pattern;                      ///< Core 0 mirror of the active 16-step melodic + drum pattern.
-    std::atomic<const Pattern*> _patternPtr{nullptr};     ///< pointer to shared pattern (double-buffered between cores)
+    std::atomic<const PatternBank*> _patternBankPtr{nullptr}; ///< pointer to shared pattern bank (double-buffered between cores)
+    std::atomic<int8_t> _queuedPattern{-1};                   ///< next pattern in queue (-1 if none; no `const` so exchange/store work)
+    std::atomic<bool> _loopSingle{false};                     ///< true = repeat current pattern, false = cycle enabled slots
+    uint8_t _currentPlayPattern = 0;                          ///< Index of the pattern currently playing (0..NUM_PATTERNS-1).
+
     uint16_t _bpm = 120;                   ///< Current sequencer tempo in beats per minute.
     uint8_t _swingPct = 50;                ///< Swing ratio (50 = straight 50/50, 66 = triplet swing).
     float _masterVol = 0.80f;              ///< Hardware codec volume [0.0, 1.0].

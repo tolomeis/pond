@@ -33,10 +33,10 @@ void drumOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
 
     // Enter or Z toggles a drum hit at (drumLane, drumStep)
     if (in.enter || in.plainPressed('z')) {
-        state.pattern.drumMask[state.drumStep] ^= bit;
-        bool nowOn = (state.pattern.drumMask[state.drumStep] & bit) != 0;
+        state.activePattern().drumMask[state.drumStep] ^= bit;
+        bool nowOn = (state.activePattern().drumMask[state.drumStep] & bit) != 0;
         if (!nowOn) {
-            state.pattern.drumAccent[state.drumStep] &= ~bit;
+            state.activePattern().drumAccent[state.drumStep] &= ~bit;
         } else {
             audio.noteOn(DRUM_TRACK, DRUM_LANE_NOTES[state.drumLane], 0.85f);
         }
@@ -46,17 +46,17 @@ void drumOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
 
     // 'a' ensures the hit is enabled and toggles its accent flag
     if (in.plainPressed('a')) {
-        state.pattern.drumMask[state.drumStep] |= bit;
-        state.pattern.drumAccent[state.drumStep] ^= bit;
+        state.activePattern().drumMask[state.drumStep] |= bit;
+        state.activePattern().drumAccent[state.drumStep] ^= bit;
         state.patternDirty = true;
-        bool acc = (state.pattern.drumAccent[state.drumStep] & bit) != 0;
+        bool acc = (state.activePattern().drumAccent[state.drumStep] & bit) != 0;
         actions::showToast(state, acc ? "DRUM ACCENT ON" : "DRUM ACCENT OFF", 600);
     }
 
     // Backspace clears this single drum cell
     if (in.backspace) {
-        state.pattern.drumMask[state.drumStep] &= ~bit;
-        state.pattern.drumAccent[state.drumStep] &= ~bit;
+        state.activePattern().drumMask[state.drumStep] &= ~bit;
+        state.activePattern().drumAccent[state.drumStep] &= ~bit;
         state.patternDirty = true;
         state.dirty = true;
     }
@@ -64,8 +64,8 @@ void drumOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
     // Del clears the entire active drum lane across all 16 steps
     if (in.del) {
         for (int s = 0; s < NUM_STEPS; ++s) {
-            state.pattern.drumMask[s] &= ~bit;
-            state.pattern.drumAccent[s] &= ~bit;
+            state.activePattern().drumMask[s] &= ~bit;
+            state.activePattern().drumAccent[s] &= ~bit;
         }
         state.patternDirty = true;
         char msg[24];
@@ -89,8 +89,8 @@ void drumOnDraw(M5Canvas& canvas, const UiPalette& pal,
                 const DawState& state, const AudioTelemetry& tel) {
     char hdr[48];
     uint8_t bit = static_cast<uint8_t>(1U << state.drumLane);
-    bool curHit = (state.pattern.drumMask[state.drumStep] & bit) != 0;
-    bool curAcc = (state.pattern.drumAccent[state.drumStep] & bit) != 0;
+    bool curHit = (state.activePattern().drumMask[state.drumStep] & bit) != 0;
+    bool curAcc = (state.activePattern().drumAccent[state.drumStep] & bit) != 0;
     snprintf(hdr, sizeof(hdr), "808 %s S%02u %s",
              DRUM_LANE_SHORT[state.drumLane],
              state.drumStep + 1,
@@ -125,8 +125,8 @@ void drumOnDraw(M5Canvas& canvas, const UiPalette& pal,
 
         for (int s = 0; s < NUM_STEPS; ++s) {
             int px = gridX + s * cellW + (s / 4) * 3;
-            bool hit = (state.pattern.drumMask[s] & lBit) != 0;
-            bool acc = (state.pattern.drumAccent[s] & lBit) != 0;
+            bool hit = (state.activePattern().drumMask[s] & lBit) != 0;
+            bool acc = (state.activePattern().drumAccent[s] & lBit) != 0;
             bool isCursor = (l == state.drumLane && s == state.drumStep);
             bool isHead = (tel.playing && telemetryStep(tel) == s);
 
