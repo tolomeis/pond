@@ -51,6 +51,20 @@ static const ViewDef kViews[VIEW_COUNT] = {
         views::drumOnDraw
     },
     {
+        VIEW_BANK,
+        "BK",
+        "BANK",
+        {
+            ", / ; .   : Select slot P1-P8 (or 1-8)",
+            "ENT / e   : Edit slot / Enable-Skip",
+            "q / l     : Queue next bar / Loop-1",
+            "c / v / BS: Copy / Paste / Clear slot"
+        },
+        false,
+        views::bankOnInput,
+        views::bankOnDraw
+    },
+    {
         VIEW_SYNTH,
         "SY",
         "SYNTH",

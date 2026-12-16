@@ -131,7 +131,8 @@ void seqOnDraw(M5Canvas& canvas, const UiPalette& pal,
     const MelodicStep& cur = state.activePattern().melodic[state.seqTrack][state.seqStep];
     char nStr[8], info[48];
     formatMidiNote(cur.note, nStr, sizeof(nStr));
-    snprintf(info, sizeof(info), "T%u S%02u %-3s G:%u%% %s%s",
+    snprintf(info, sizeof(info), "P%u T%u S%02u %-3s G:%u%% %s%s",
+             state.currentEditPattern + 1U,
              state.seqTrack + 1,
              state.seqStep + 1,
              nStr,

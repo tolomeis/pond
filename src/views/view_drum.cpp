@@ -91,7 +91,8 @@ void drumOnDraw(M5Canvas& canvas, const UiPalette& pal,
     uint8_t bit = static_cast<uint8_t>(1U << state.drumLane);
     bool curHit = (state.activePattern().drumMask[state.drumStep] & bit) != 0;
     bool curAcc = (state.activePattern().drumAccent[state.drumStep] & bit) != 0;
-    snprintf(hdr, sizeof(hdr), "808 %s S%02u %s",
+    snprintf(hdr, sizeof(hdr), "P%u %s S%02u %s",
+             state.currentEditPattern + 1U,
              DRUM_LANE_SHORT[state.drumLane],
              state.drumStep + 1,
              curHit ? (curAcc ? "ACCENT" : "HIT") : "---");

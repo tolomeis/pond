@@ -57,6 +57,10 @@ void drumOnInput(DawState& state, AudioEngine& audio, const InputFrame& in);
 void drumOnDraw(M5Canvas& canvas, const UiPalette& pal,
                 const DawState& state, const AudioTelemetry& tel);
 
+void bankOnInput(DawState& state, AudioEngine& audio, const InputFrame& in);
+void bankOnDraw(M5Canvas& canvas, const UiPalette& pal,
+                const DawState& state, const AudioTelemetry& tel);
+
 void synthOnInput(DawState& state, AudioEngine& audio, const InputFrame& in);
 void synthOnDraw(M5Canvas& canvas, const UiPalette& pal,
                  const DawState& state, const AudioTelemetry& tel);

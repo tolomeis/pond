@@ -72,7 +72,8 @@ enum ViewMode : uint8_t {
     VIEW_PLAY = 0,  // Live keyboard / drum pad jamming + Live REC
     VIEW_SEQ,       // 3-track melodic 16-step sequencer
     VIEW_DRUM,      // 8-lane x 16-step TR-808 drum matrix
-    VIEW_SYNTH,     // Per-track engine/patch selector + audio settings
+    VIEW_BANK,      // 8-slot pattern bank (enable/skip, queue, loop-1, copy/paste)
+    VIEW_SYNTH,     // Per-track engine/patch selector + Filter Curve & Amp ADSR
     VIEW_MIX,       // 4-channel vertical mixer (Volume, Mute, Solo)
     VIEW_COUNT
 };
@@ -322,6 +323,7 @@ struct DawState {
     uint8_t drumLane = 0;               // Selected drum row (0..7) in DRUM view
     uint8_t drumStep = 0;               // Selected step column (0..15) in DRUM view
     uint8_t mixTrack = 0;               // Selected channel strip (0..3) in MIX view
+    uint8_t bankCursor = 0;             // Selected pattern slot (0..7) in BANK view
     SynthSubPage synthPage = SYNTH_PAGE_FILTER; // Active sub-page inside SYNTH (Filter / ADSR)
     uint8_t adsrStage = 0;              // Highlighted ADSR stage in SYNTH ADSR graph (0=A,1=D,2=S,3=R)
     uint8_t lastEntryNote = 60;         // Last note entered in SEQ (reused by Enter toggle)

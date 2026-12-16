@@ -9,6 +9,7 @@
 #include "view_registry.h"
 
 #include <stdio.h>
+#include <string.h>
 
 namespace pond {
 
@@ -105,23 +106,47 @@ void GuiManager::drawTopBar(const DawState& state, const AudioTelemetry& telemet
         _canvas.drawString("POND", 6, 5);
     }
 
-    // Compact view tabs generated directly from Flash `ViewDef` table
+    // Pocket-style dot pager + highlighted active view pill (scales cleanly to 7-8+ views)
     int tabX = 39;
     for (int i = 0; i < VIEW_COUNT; ++i) {
+        const ViewDef& vd = getViewDef(static_cast<ViewMode>(i));
         bool active = (static_cast<int>(state.view) == i);
         if (active) {
-            _canvas.fillRoundRect(tabX, 2, 18, 13, 2, _pal.border);
-            _canvas.drawFastHLine(tabX + 2, 14, 14, _pal.cyan);
+            const char* lbl = vd.fullName;
+            int len = static_cast<int>(strlen(lbl));
+            int pillW = len * 6 + 6;
+            if (pillW < 24) pillW = 24;
+            if (pillW > 36) pillW = 36;
+            _canvas.fillRoundRect(tabX, 2, pillW, 13, 3, _pal.border);
+            _canvas.drawFastHLine(tabX + 2, 14, pillW - 4, _pal.cyan);
             _canvas.setTextColor(_pal.text);
+            _canvas.drawString(lbl, tabX + (pillW - len * 6) / 2, 5);
+            tabX += pillW + 3;
         } else {
-            _canvas.setTextColor(_pal.muted);
+            // Subtle tactile pill-dot for inactive views
+            _canvas.fillRoundRect(tabX + 1, 7, 4, 4, 1, _pal.muted);
+            tabX += 7;
         }
-        _canvas.drawString(getViewDef(static_cast<ViewMode>(i)).shortTab, tabX + 3, 5);
-        tabX += 19;
+    }
+
+    // Compact live Pattern Bank pill (`P1`..`P8`, or amber `>2` when a next-bar jump is queued)
+    char pBuf[6];
+    if (state.queuedPattern >= 0) {
+        snprintf(pBuf, sizeof(pBuf), ">%u", static_cast<unsigned>(state.queuedPattern + 1));
+        _canvas.fillRoundRect(116, 2, 19, 13, 2, _pal.amber);
+        _canvas.setTextColor(_pal.bg);
+        _canvas.drawString(pBuf, 119, 5);
+    } else {
+        snprintf(pBuf, sizeof(pBuf), "P%u", static_cast<unsigned>(state.currentPlayPattern + 1U));
+        _canvas.fillRoundRect(116, 2, 19, 13, 2, _pal.bg);
+        _canvas.drawRoundRect(116, 2, 19, 13, 2,
+                              state.loopSinglePattern ? _pal.amber : (telemetry.playing ? _pal.mint : _pal.border));
+        _canvas.setTextColor(telemetry.playing ? _pal.mint : _pal.text);
+        _canvas.drawString(pBuf, 119, 5);
     }
 
     // Transport glyph: Mint play triangle or Muted stop square
-    int tx = 138;
+    int tx = 139;
     if (telemetry.playing) {
         _canvas.fillTriangle(tx, 4, tx, 12, tx + 6, 8, _pal.mint);
     } else {
