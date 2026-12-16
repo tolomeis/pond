@@ -65,15 +65,15 @@ void bankOnDraw(M5Canvas& canvas, const UiPalette& pal,
     // Top inspector strip (y = 19..30)
     char hdr[48];
     if (state.queuedPattern >= 0) {
-        snprintf(hdr, sizeof(hdr), "ED:P%u  PL:P%u  Q>P%u",
+        snprintf(hdr, sizeof(hdr), "Edit:P%u  Play:P%u  Q:P%u", //
                  state.currentEditPattern + 1U,
                  state.currentPlayPattern + 1U,
                  static_cast<unsigned>(state.queuedPattern + 1));
     } else {
-        snprintf(hdr, sizeof(hdr), "ED:P%u  PL:P%u%s",
+        snprintf(hdr, sizeof(hdr), "Edit:P%u  Play:P%u%s",
                  state.currentEditPattern + 1U,
                  state.currentPlayPattern + 1U,
-                 state.clipboardValid ? "  [CPY]" : "");
+                 state.clipboardValid ? "  [copy]" : "");
     }
     canvas.setTextColor(pal.cyan);
     canvas.drawString(hdr, 4, 21);
