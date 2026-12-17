@@ -103,7 +103,7 @@ void GuiManager::drawTopBar(const DawState& state, const AudioTelemetry& telemet
     } else {
         _canvas.fillRoundRect(2, 2, 34, 13, 3, _pal.cyan);
         _canvas.setTextColor(_pal.bg);
-        _canvas.drawString("POND", 6, 5);
+        _canvas.drawString("Pond", 6, 5);
     }
 
     // Pocket-style dot pager + highlighted active view pill (scales cleanly to 7-8 views)

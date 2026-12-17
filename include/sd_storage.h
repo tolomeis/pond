@@ -2,10 +2,10 @@
 
 /**
  * @file sd_storage.h
- * @brief FAT32 microSD project persistence for POND on M5Stack Cardputer ADV.
+ * @brief FAT32 microSD project persistence for Pond on M5Stack Cardputer ADV.
  *
  * Uses Cardputer ADV's dedicated SD SPI bus (`SCK=40, MISO=39, MOSI=14, CS=12`),
- * completely separate from the ST7789 LCD (`G33-G38`). All POND projects live cleanly
+ * completely separate from the ST7789 LCD (`G33-G38`). All Pond projects live cleanly
  * inside `/pond/*.pnd` so cards shared with M5Launcher (bmorcelli) or other firmware
  * are never disturbed.
  */
@@ -19,7 +19,7 @@
 namespace pond {
 namespace storage {
 
-static constexpr const char* POND_SD_DIR = "/pond";
+static constexpr const char* Pond_SD_DIR = "/pond";
 static constexpr size_t MAX_PROJ_NAME    = 20; ///< Up to 19 visible chars + NUL
 static constexpr int MAX_PROJ_LIST       = 24; ///< Max files shown in Load browser
 

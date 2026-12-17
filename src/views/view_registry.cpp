@@ -1,6 +1,6 @@
 /**
  * @file view_registry.cpp
- * @brief Single source of truth Flash-resident registry of all POND views.
+ * @brief Single source of truth Flash-resident registry of all Pond views.
  */
 
 #include "view_registry.h"

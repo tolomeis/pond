@@ -1,6 +1,6 @@
 /**
  * @file ui_widgets.cpp
- * @brief Implementation of lightweight reusable UI widgets for POND's 8-bit `M5Canvas`.
+ * @brief Implementation of lightweight reusable UI widgets for Pond's 8-bit `M5Canvas`.
  */
 
 #include "ui_widgets.h"

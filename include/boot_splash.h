@@ -40,7 +40,7 @@ static constexpr uint8_t BOOT_SPLASH_2BPP[65] = {
     0x57, 0x01, 0x55, 0x57, 0x55, 0x55, 0x73, 0xF0, 0x0F, 0xFF, 0xF3, 0xFF, 0xFF,
 };
 
-/** @brief Renders POND's pixel-art splash directly to the LCD with zero heap usage. */
+/** @brief Renders Pond's pixel-art splash directly to the LCD with zero heap usage. */
 inline void drawBootSplash(M5GFX& display, int yOffset = 0) {
     display.startWrite();
     display.fillScreen(TFT_BLACK);

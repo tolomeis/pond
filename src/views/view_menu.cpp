@@ -2,7 +2,7 @@
  * @file view_menu.cpp
  * @brief `VIEW_MENU`: General Settings, SD Card Project Save/Load browser, and System Diagnostics.
  *
- * Uses POND's zero-heap `ui::drawMenuList()` / `ui::handleMenuInput()` widget for the main
+ * Uses Pond's zero-heap `ui::drawMenuList()` / `ui::handleMenuInput()` widget for the main
  * settings menu, plus two lightweight inline overlays:
  *   - `MENU_MODE_SAVE_NAME`: Full QWERTY filename entry (sets `state.textInputActive = true`)
  *   - `MENU_MODE_LOAD_LIST`: Scrollable `/pond/*.pnd` SD project browser with safe 2-step delete
