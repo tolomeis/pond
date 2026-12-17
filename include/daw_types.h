@@ -359,14 +359,8 @@ struct DawState {
 };
 
 /**
- * @brief Initializes default tracks and loads the 8-bar "Time Vortex" Doctor Who-inspired intro.
+ * @brief Initializes default tracks and loads the 8-bar intro.
  *
- * Composed in E minor at 128 BPM with 64% galloping triplet swing across all 8 pattern slots
- * (`P1`–`P8`) as a homage to Amy Pond (Doctor Who) and Delia Derbyshire's BBC Radiophonic Workshop:
- *   - P1..P2: Galloping Em bass intro + clock chimes + rising pickup into the main theme
- *   - P3..P4: Theme A ("OOOOH-WEEEE-OOOOH" over Em -> G -> D)
- *   - P5..P6: Theme B (Em -> C -> Am -> B7 with harmonic-minor D# tension)
- *   - P7..P8: High-octave climax (Em -> G) + C -> B7 -> Em turnaround & 808 drum fill
  */
 inline void initDefaultDawState(DawState& s) {
     s.bpm = 128;

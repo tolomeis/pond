@@ -13,7 +13,7 @@
  *   - **Boot order in `setup()`** (every step order matters on ESP32-S3):
  *       1. `M5Cardputer.begin(cfg, false)` initializes Display, ES8311 audio codec, I2C, and G0 button,
  *          while skipping the stock keyboard reader (`false`).
- *       2. `initDefaultDawState(gDaw)` populates the 4 tracks and the pre-loaded Doctor Who-inspired demo.
+ *       2. `initDefaultDawState(gDaw)` populates the 4 tracks and the pre-loaded demo.
  *       3. `gGui.begin()` allocates the 32.4 KB 8-bit sprite while heap is contiguous.
  *       4. `gInput.begin()` attaches our custom FIFO-draining `AdvTcaKeyboardReader`.
  *       5. `gAudio.begin(gDaw)` configures I2S1 DMA (3x128 frames) and spawns the Core 0 `PondAudio` task,
