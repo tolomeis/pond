@@ -54,4 +54,36 @@ if len(tiles) == 9:
         sheet.paste(tile, (gap + c * (tw + gap), gap + r * (th + gap)))
     sheet.save("docs/screenshots/pond_showcase.png")
     print(f"Saved docs/screenshots/pond_showcase.png ({sheet.width}x{sheet.height})")
+
+# Also build an animated pixel-perfect GIF tour of all views
+gif_spec = [
+    ("00_splash",    1300),
+    ("01_play",      2200),
+    ("02_seq",       2000),
+    ("03_drum",      2000),
+    ("04_bank",      2000),
+    ("05_synth_flt", 2000),
+    ("06_synth_env", 2000),
+    ("07_mix",       1800),
+    ("08_menu",      1800),
+    ("09_help",      1600),
+]
+by_name = {name: im for name, im in imgs}
+gif_frames, gif_durs = [], []
+for name, dur in gif_spec:
+    if name in by_name:
+        up = by_name[name].resize((240 * SCALE, 135 * SCALE), Image.Resampling.NEAREST).convert("RGB")
+        gif_frames.append(up.quantize(colors=64, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE))
+        gif_durs.append(dur)
+if gif_frames:
+    gif_frames[0].save(
+        "docs/screenshots/pond_tour.gif",
+        save_all=True,
+        append_images=gif_frames[1:],
+        duration=gif_durs,
+        loop=0,
+        optimize=True,
+        disposal=2,
+    )
+    print(f"Saved docs/screenshots/pond_tour.gif ({len(gif_frames)} frames)")
 PY
