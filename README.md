@@ -1,8 +1,12 @@
 # Pond — Pocket DAW for M5Stack Cardputer ADV
 
-**Pond**  is a dual-core Digital Audio Workstation & 4-track pocket groovebox for the **M5Stack Cardputer ADV** (ESP32-S3), powered by the extremely powerful **[AMY Synthesizer](https://github.com/shorepine/amy)** running on its own dedicated CPU core with an ultra-low-latency 128-sample audio pipeline.
+<p align="center">
+  <img src="https://raw.githubusercontent.com/tolomeis/pond/tools/screenshotter/docs/screenshots/pond_tour.gif" alt="Pond DAW animated UI tour" width="600" />
+</p>
 
-Press **`Space`** right after boot to hear the built-in groove, use **TAB** to between views and  `` ` `` (backtick) to view help
+**Pond** is a dual-core Digital Audio Workstation & 4-track pocket groovebox for the **M5Stack Cardputer ADV** (ESP32-S3), powered by the **[AMY Synthesizer](https://github.com/shorepine/amy)** running on its own dedicated CPU core with an ultra-low-latency 128-sample audio pipeline.
+
+Press **`Space`** right after boot to hear the built-in groove, use **`Tab`** to switch between views, and press `` ` `` (backtick) on any screen for context-aware help.
 
 ---
 
@@ -26,6 +30,44 @@ Press **`Space`** right after boot to hear the built-in groove, use **TAB** to b
   - Dedicated Core 0 `PondAudio` task renders `128`-sample (`2.9 ms`) AMY audio blocks at `44.1 kHz` with `3 × 128` `M5Speaker` DMA on the Cardputer ADV's ES8311 mono codec.
   - Lock-free / mutex-free cross-core design: non-blocking FreeRTOS `AudioCmd` queue + double-buffered 8-slot `PatternBank` swapped atomically (`std::atomic<const PatternBank*>`).
   - Hardware **PO-SYNC** 2 PPQN analog clock output on **Grove Port A `G1`** (aligned to audio output latency via `esp_timer`) to clock Pocket Operators & Korg Volcas.
+
+---
+
+## Views & Controls
+
+### Global Controls (Work on Every Screen except Filename Typing)
+
+| Key | Action |
+|---|---|
+| `` ` `` (backtick) | Toggle **Context-Aware Help Overlay** for the current view |
+| `Tab` | Cycle Views (`PLAY` → `SEQ` → `DRUM` → `BANK` → `SYNTH` → `MIX` → `MENU`) |
+| `Space` (or side **G0** button) | Play / Stop Transport |
+| `Fn + 1` / `2` / `3` / `4` | Select Active Track (`T1 LEAD`, `T2 BASS`, `T3 KEYS`, `T4 808`) |
+| `-` / `=` | Master Volume -5% / +5% |
+| `Fn + -` / `Fn + =` (`F11`/`F12`) | Tempo BPM -5 / +5 (`40`–`240` BPM) |
+| `Esc` (`Fn + \``) | **Panic** — Stop Transport, disarm REC, All Notes Off |
+
+### Page-by-Page Guide
+
+| View | Description & Controls |
+|---|---|
+| <img src="https://raw.githubusercontent.com/tolomeis/pond/tools/screenshotter/docs/screenshots/01_play.png" alt="PLAY view" width="340" /><br/>**1. `PLAY` (`PL`)** | **Live Jam & Quantized Recording** — Play active track polyphonically (2.5-octave piano or 8× 808 pads on `T4`) with live mini step preview.<br/>• `Z..M` / `Q..P` (+ sharps): Play notes (or 808 pads on `T4`)<br/>• `Enter`: Arm / Disarm **Live Record (`REC*`)** *(hold `Shift` for Accent)*<br/>• `[` / `]`: Octave Down / Up (`C1`–`C6`)<br/>• `,` / `.`: Previous / Next Patch • `'`: Cycle Engine (`JUNO`/`DX7`/`PIANO`)<br/>• `Fn + ,` / `Fn + /`: BPM -5 / +5 |
+| <img src="https://raw.githubusercontent.com/tolomeis/pond/tools/screenshotter/docs/screenshots/02_seq.png" alt="SEQ view" width="340" /><br/>**2. `SEQ` (`SQ`)** | **3-Track Melodic 16-Step Sequencer** — Step-entry grid for `T1 LEAD`, `T2 BASS`, and `T3 KEYS` with drum overview strip.<br/>• `,` / `/` (`Fn + ←/→`): Move Step (`S01`–`S16`) • `;` / `.` (`Fn + ↑/↓`): Select Track<br/>• Any Piano Key: **Step-Entry** (writes note, auditions, auto-advances)<br/>• `Enter` / `Backspace` / `Del`: Toggle step / Clear step / Clear track<br/>• `[` / `]`: Transpose ±1 semitone *(`Shift` = ±1 octave)*<br/>• `a` / `l` / `k`: Toggle **Accent** / Toggle **Slide** / Cycle **Gate** (`25–100%`) |
+| <img src="https://raw.githubusercontent.com/tolomeis/pond/tools/screenshotter/docs/screenshots/03_drum.png" alt="DRUM view" width="340" /><br/>**3. `DRUM` (`DR`)** | **8-Lane × 16-Step TR-808 Matrix** — Dedicated drum grid for `BD SD CP CH OH LT CB MA` with per-cell accents.<br/>• `,` / `/` (`Fn + ←/→`): Move Step • `;` / `.` (`Fn + ↑/↓`): Move Drum Lane<br/>• `Enter` or `z`: Toggle drum hit ON/OFF (auditions on enable)<br/>• `a`: Toggle **Accent** (white highlight) • `1`–`8`: Jump to & audition lane<br/>• `Backspace` / `Del`: Clear cell / Clear entire selected lane |
+| <img src="https://raw.githubusercontent.com/tolomeis/pond/tools/screenshotter/docs/screenshots/04_bank.png" alt="BANK view" width="340" /><br/>**4. `BANK` (`BK`)** | **8-Slot Pattern Bank (`P1`–`P8`)** — Live groove fingerprints for every pattern with bar-boundary queueing.<br/>• `,` / `/` / `;` / `.` (or `1`–`8`): Select Pattern Slot (`P1`–`P8`)<br/>• `Enter`: Select slot for editing in `SEQ` / `DRUM`<br/>• `e`: Toggle slot **Enabled (`ON`) / Skipped (`--`)** in cycle<br/>• `q`: **Queue** slot for next bar boundary • `l`: Toggle **`CYCLE`** vs **`LOOP 1`**<br/>• `c` / `v` / `Backspace`: **Copy** / **Paste** / **Clear** slot |
+| <img src="https://raw.githubusercontent.com/tolomeis/pond/tools/screenshotter/docs/screenshots/05_synth_flt.png" alt="SYNTH Filter view" width="340" /><br/>**5a. `SYNTH` — Filter (`FLT`)** | **Patch Browser & Live Multi-Mode Filter** — Browse engines/patches and shape tone with a live frequency-response curve.<br/>• `;` / `.`: Select Track (`T1`–`T3`) • `,` / `/`: Prev / Next Patch • `'`: Cycle Engine<br/>• `v` or `Enter`: Switch between **`FLT`** and **`ENV`** sub-pages<br/>• `q` / `w`: **Cutoff** (`80 Hz`–`12 kHz`) • `a` / `s`: **Resonance** (`Q 0.7`–`10.0`) *(`Shift` = fine)*<br/>• `x`: Cycle **Filter Type** (`OFF`/`LP12`/`BPF`/`HPF`/`LP24`/`NTCH`/`PHSR`)<br/>• `Backspace` or `Shift + x`: Zero-dropout reset to factory patch filter<br/>• `[` / `]` • `o`: **Swing** (`50%`–`75%`) • Toggle **PO-SYNC** on Grove `G1` |
+| <img src="https://raw.githubusercontent.com/tolomeis/pond/tools/screenshotter/docs/screenshots/06_synth_env.png" alt="SYNTH ADSR view" width="340" /><br/>**5b. `SYNTH` — Amp ADSR (`ENV`)** | **Live Amp ADSR Envelope** — Shape per-track dynamics with an interactive graphical ADSR curve.<br/>• `v` or `Enter`: Switch back to **`FLT`** sub-page<br/>• `q` / `w`: **Attack** • `e` / `r`: **Decay** *(`Shift` = fine steps)*<br/>• `a` / `s`: **Sustain** • `d` / `f`: **Release** *(`Shift` = fine steps)*<br/>• `Backspace` or `Shift + x`: Zero-dropout reset to factory patch envelope |
+| <img src="https://raw.githubusercontent.com/tolomeis/pond/tools/screenshotter/docs/screenshots/07_mix.png" alt="MIX view" width="340" /><br/>**6. `MIX` (`MX`)** | **4-Channel Mixer** — Per-track volume faders, live trigger activity meters, mute, and solo.<br/>• `,` / `/` (`Fn + ←/→`): Select Channel Strip (`T1`–`T4`)<br/>• `;` / `.` (`Fn + ↑/↓`): Channel Volume +5% / -5%<br/>• `1`–`4`: Mute Track 1–4 • `s`: Toggle **Solo** on selected channel<br/>• `o` / `[` `]`: Toggle **PO-SYNC G1** / Adjust **Swing** |
+| <img src="https://raw.githubusercontent.com/tolomeis/pond/tools/screenshotter/docs/screenshots/08_menu.png" alt="MENU view" width="340" /><br/>**7. `MENU` (`MN`)** | **Settings & microSD Projects (`/pond/*.pnd`)** — Save/load full songs, configure hardware, and monitor DSP/RAM/SD.<br/>• `;` / `.`: Scroll Settings / Saved File List<br/>• `,` / `/` or `Enter`: Adjust (`PO-SYNC`, `Swing`, `Brightness`) or Open Action (`Save`, `Load`, `New Blank`, `Load Demo`, `Mount SD`)<br/>• **Save**: Type project name + `Enter` (`Esc` cancels)<br/>• **Load**: `Enter` to load • `2× Del` safe delete (`Esc` returns) |
+| <img src="https://raw.githubusercontent.com/tolomeis/pond/tools/screenshotter/docs/screenshots/09_help.png" alt="Context Help Overlay" width="340" /><br/>**Context Help (`` ` ``)** | **Built-in Cheat Sheet** — Press `` ` `` (backtick) on **any view** to display exact hotkeys for that page plus global controls. Press `` ` ``, `Esc`, `Enter`, `Space`, or `Tab` to dismiss. |
+
+<details>
+<summary>View Full 3×3 Showcase Grid</summary>
+<p align="center">
+  <img src="https://raw.githubusercontent.com/tolomeis/pond/tools/screenshotter/docs/screenshots/pond_showcase.png" alt="Pond 3x3 showcase" width="760" />
+</p>
+</details>
+
 ---
 
 ## Installing / Flashing
@@ -69,105 +111,15 @@ Lower Octave (C to B):
 
 ---
 
-## Controls & Shortcuts Manual
-
-### Global Controls (Work on Every Screen except Filename Typing)
-| Key | Action |
-|---|---|
-| `` ` `` (backtick) | Toggle **Context-Aware Help Overlay** for the current view |
-| `Tab` | Cycle Views (`PLAY` → `SEQ` → `DRUM` → `BANK` → `SYNTH` → `MIX` → `MENU`) |
-| `Space` (or side **G0** button) | Play / Stop Transport |
-| `Fn + 1` / `2` / `3` / `4` | Select Active Track (`T1 LEAD`, `T2 BASS`, `T3 KEYS`, `T4 808`) |
-| `-` / `=` | Master Volume -5% / +5% |
-| `Fn + -` / `Fn + =` (`F11`/`F12`) | Tempo BPM -5 / +5 (`40`–`240` BPM) |
-| `Esc` (`Fn + \``) | **Panic** — Stop Transport, disarm REC, All Notes Off |
-
-### 1. `PLAY` View (`PL`) — Jam & Live Record
-| Key | Action |
-|---|---|
-| `Z..M` / `Q..P` (+ sharps) | Play active track polyphonically (or 808 pads on `T4`) |
-| `Enter` | Arm / Disarm **Live Record (`REC*`)** — notes played while running record straight into the active track! Hold `Shift` for Accented hits |
-| `[` / `]` | Octave Down / Up (`C1`–`C6`) |
-| `,` / `.` | Previous / Next Patch on active track |
-| `'` | Cycle Sound Engine (`JUNO` → `DX7` → `PIANO`) |
-| `Fn + ,` / `Fn + /` | BPM -5 / +5 |
-
-### 2. `SEQ` View (`SQ`) — 3-Track Melodic 16-Step Editor
-| Key | Action |
-|---|---|
-| `,` / `/` (or `Fn + ←/→`) | Move Step Cursor Left / Right (`S01`–`S16`) |
-| `;` / `.` (or `Fn + ↑/↓`) | Move Track Cursor Up / Down (`T1 LEAD`, `T2 BASS`, `T3 KEYS`) |
-| Any Piano Key (`Z..M`, `Q..P`) | **Step-Entry**: Write note into step, audition it, and auto-advance cursor! |
-| `Enter` | Toggle step ON/OFF (reuses last entered note) |
-| `Backspace` | Clear current step to rest |
-| `Del` (`Fn + Backspace`) | Clear entire selected melodic track |
-| `[` / `]` | Transpose step note -1 / +1 semitone (hold `Shift` for ±1 octave) |
-| `a` | Toggle **Accent** (`ACC`, white corner dot) |
-| `l` | Toggle **Slide / Legato** (`SLD`, bottom bar) |
-| `k` | Cycle **Gate** length (`25%` → `50%` → `75%` → `100%`) |
-
-### 3. `DRUM` View (`DR`) — 8-Lane × 16-Step TR-808 Matrix
-| Key | Action |
-|---|---|
-| `,` / `/` (or `Fn + ←/→`) | Move Step Cursor Left / Right (`S01`–`S16`) |
-| `;` / `.` (or `Fn + ↑/↓`) | Move Lane Cursor Up / Down (`BD SD CP CH OH LT CB MA`) |
-| `Enter` or `z` | Toggle drum hit ON/OFF (auditions on enable) |
-| `a` | Toggle **Accent** on current cell (white highlight = accented) |
-| `1`–`8` | Jump to & audition drum lane `1..8` |
-| `Backspace` | Clear current cell |
-| `Del` (`Fn + Backspace`) | Clear entire selected drum lane |
-
-### 4. `BANK` View (`BK`) — 8-Slot Pattern Bank (`P1`–`P8`)
-| Key | Action |
-|---|---|
-| `,` / `/` / `;` / `.` (or `1`–`8`) | Select Pattern Slot (`P1`–`P8`) |
-| `Enter` | Select slot for editing in `SEQ` / `DRUM` |
-| `e` | Toggle slot **Enabled (`ON`) / Skipped (`--`)** in bank cycle |
-| `q` | **Queue** slot to start on the next bar boundary |
-| `l` | Toggle **`CYCLE`** (play all enabled slots) vs **`LOOP 1`** (loop current slot) |
-| `c` / `v` | **Copy / Paste** full 4-track pattern between slots |
-| `Backspace` / `Del` | Clear all steps in selected slot |
-
-### 5. `SYNTH` View (`SY`) — Track Patch, Filter Curve & Amp ADSR
-| Key | Action |
-|---|---|
-| `;` / `.` (or `Fn + ↑/↓`) | Select Track (`T1`–`T3`) |
-| `,` / `/` (or `Fn + ←/→`) | Previous / Next Patch (resets track filter & ADSR to factory defaults) |
-| `'` | Cycle Engine (`JUNO` / `DX7` / `PIANO`) |
-| `v` or `Enter` | Toggle **`FLT`** (Filter + Response Curve) ↔ **`ENV`** (Amp ADSR + Envelope Graph) |
-| **`FLT` page:** `q`/`w` • `a`/`s` • `x` | **Cutoff** (`80 Hz`–`12 kHz`) • **Resonance** (`Q 0.7`–`10.0`) • Cycle **Filter Type** (`Shift` for fine steps) |
-| **`ENV` page:** `q`/`w` • `e`/`r` • `a`/`s` • `d`/`f` | **Attack** • **Decay** • **Sustain** • **Release** (`Shift` for fine steps) |
-| `Backspace` or `Shift + x` | Zero-dropout reset of active page (`FLT` or `ENV`) back to factory patch snapshot |
-| `[` / `]` • `o` | Adjust Groove **Swing** (`50%`–`75%`) • Toggle **PO-SYNC** on Grove `G1` |
-
-### 6. `MIX` View (`MX`) — 4-Channel Mixer
-| Key | Action |
-|---|---|
-| `,` / `/` (or `Fn + ←/→`) | Select Channel Strip (`T1`–`T4`) |
-| `;` / `.` (or `Fn + ↑/↓`) | Adjust Channel Volume +5% / -5% |
-| `1` / `2` / `3` / `4` | Toggle Mute on Track `1`–`4` |
-| `s` | Toggle **Solo** on selected channel |
-| `o` | Toggle **PO-SYNC** trigger output on Grove `G1` |
-| `[` / `]` | Adjust Groove **Swing** (`50%`–`75%`) |
-
-### 7. `MENU` View (`MN`) — Settings & microSD Projects (`/pond/*.pnd`)
-| Key | Action |
-|---|---|
-| `;` / `.` (or `Fn + ↑/↓`) | Scroll Settings / Saved Project List |
-| `,` / `/` or `Enter` | Adjust Setting (`PO-SYNC`, `Swing`, `Brightness`) or Open Action (`Save`, `Load`, `New Blank`, `Load Demo`, `Mount SD`) |
-| **Save screen:** Type name + `Enter` | Save full project (all 8 patterns, 4 tracks, filter/ADSR, BPM/swing) to `/pond/<name>.pnd` (`Esc` cancels) |
-| **Load screen:** `Enter` / `2× Del` | Load highlighted `.pnd` project / Safe 2-press delete (`Esc` returns to menu) |
-
----
-
 ## Screen Layout
 
-- **Top Bar**: `Pond` / `REC*` badge | Dot Pager + Active View Pill | Live Pattern Pill (`P1`–`P8` / `>Q`) | Play/Stop + BPM | VU Meter | Core 0 DSP Load % | `M` / `P` (Grove G1 PO-SYNC) badge
+- **Top Bar**: `POND` / `REC*` badge | Dot Pager + Active View Pill | Live Pattern Pill (`P1`–`P8` / `>Q`) | Play/Stop + BPM | VU Meter | Core 0 DSP Load % | `M` / `P` (Grove G1 PO-SYNC) badge
 - **Center Stage**: Full focus on active page (`PLAY`, `SEQ`, `DRUM`, `BANK`, `SYNTH`, `MIX`, `MENU`) or Help Overlay
 - **Bottom Strip**: Persistent live track status/mute strip (`1:LD 2:BS 3:KY 4:DR`) with live pulse LEDs + `` `:HLP `` shortcut reminder (temporarily switches to cyan Toast Banner on edits)
 
 ---
 
 ## Credits
-A few project inspired the design and the functionalities of Pond. The main contribution goes of couse to **[AMY Synthesizer](https://github.com/shorepine/amy)** by Shore Pine Sound Systems (Dan Ellis & Brian Whitman), that can pack an insane amount of features in something that can run on a tiny ESP32.
-A thank you for the inspiration by the amazing **[MiniAcid](https://github.com/urtubia/miniacid)** by Urtubia and GlideSynth 
+
+A few projects inspired the design and functionalities of Pond. The main credit goes of course to **[AMY Synthesizer](https://github.com/shorepine/amy)** by Shore Pine Sound Systems (Dan Ellis & Brian Whitman), which packs an insane amount of synthesis power into a tiny ESP32 footprint.
+Thanks as well for workflow inspiration from the amazing **[MiniAcid](https://github.com/urtubia/miniacid)** by Urtubia and **GlideSynth**.
