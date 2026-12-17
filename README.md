@@ -82,6 +82,9 @@ pio run              # Builds firmware & refreshes M5Launcher-ready pond.bin
 pio run -t upload    # Flashes directly over USB-C
 ```
 
+> [!WARNING]
+> **Project file compatibility:** Pond is pre-1.0, and the `.pnd` project format may change between `0.x` releases. Projects saved with one version may fail to load in a later one, so keep a copy of the firmware version you used to make anything you want to keep.
+
 ---
 
 ## Keyboard Map (Cardputer ADV)
