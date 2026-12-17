@@ -2,7 +2,7 @@
 
 /**
  * @file view_registry.h
- * @brief Flash-resident `ViewDef` dispatch table for all POND UI pages.
+ * @brief Flash-resident `ViewDef` dispatch table for all Pond UI pages.
  *
  * Adding a new view (e.g., Settings, Song Arranger, FX, Store) takes 3 steps:
  *   1. Add an entry to `enum ViewMode` in `include/daw_types.h` (before `VIEW_COUNT`).
@@ -26,7 +26,7 @@
 namespace pond {
 
 /**
- * @brief Compile-time descriptor for one top-level POND UI page (stored in Flash `.rodata`).
+ * @brief Compile-time descriptor for one top-level Pond UI page (stored in Flash `.rodata`).
  */
 struct ViewDef {
     ViewMode id;

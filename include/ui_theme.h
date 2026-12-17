@@ -2,7 +2,7 @@
 
 /**
  * @file ui_theme.h
- * @brief Shared RGB332-friendly color palette and semantic color helpers for POND UI.
+ * @brief Shared RGB332-friendly color palette and semantic color helpers for Pond UI.
  *
  * Separating the palette from `GuiManager` lets every widget and view module draw
  * directly onto `M5Canvas` with zero virtual calls, zero heap allocations, and easy
@@ -35,7 +35,7 @@ struct UiPalette {
     uint16_t blackKey = 0;
 };
 
-/** @brief Populates POND's default dark neon palette using `canvas.color565()`. */
+/** @brief Populates Pond's default dark neon palette using `canvas.color565()`. */
 inline void initDefaultPalette(UiPalette& pal, M5Canvas& canvas) {
     pal.bg       = canvas.color565(0, 0, 0);
     pal.card     = canvas.color565(36, 36, 85);

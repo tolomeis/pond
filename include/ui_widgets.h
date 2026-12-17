@@ -2,7 +2,7 @@
 
 /**
  * @file ui_widgets.h
- * @brief Lightweight, zero-heap reusable UI widgets for POND's 240x135 8-bit `M5Canvas`.
+ * @brief Lightweight, zero-heap reusable UI widgets for Pond's 240x135 8-bit `M5Canvas`.
  *
  * Design rules for ESP32-S3:
  *   - No heap allocation, no `std::function`, no virtual dispatch.

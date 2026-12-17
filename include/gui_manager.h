@@ -1,9 +1,9 @@
 /**
  * @file gui_manager.h
- * @brief Core 1 off-screen 8-bit sprite renderer and dirty-flag UI shell for POND.
+ * @brief Core 1 off-screen 8-bit sprite renderer and dirty-flag UI shell for Pond.
  *
  * Screen layout on the M5Stack Cardputer ADV (240x135 ST7789V2 LCD):
- *   - Top bar      (y =   0..17,  18 px): POND/REC pill, view tabs, transport, BPM, VU, DSP %, sync tag
+ *   - Top bar      (y =   0..17,  18 px): Pond/REC pill, view tabs, transport, BPM, VU, DSP %, sync tag
  *   - Main canvas  (y =  18..119, 102 px): Dispatched to active `ViewDef::onDraw` or Help overlay
  *   - Bottom strip (y = 120..134, 15 px): Persistent 4-track mute/activity bar, or temporary toast banner
  *
@@ -23,7 +23,7 @@
 namespace pond {
 
 /**
- * @brief Renders POND's persistent chrome (top bar, bottom strip, help overlay) and
+ * @brief Renders Pond's persistent chrome (top bar, bottom strip, help overlay) and
  *        dispatches the center workspace to the active view's `ViewDef::onDraw`.
  */
 class GuiManager {

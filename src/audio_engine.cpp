@@ -361,7 +361,7 @@ void AudioEngine::audioTaskEntry(void* arg) {
 }
 
 /**
- * @brief Maps POND's 0-based track index to AMY's 1-based MIDI/synth channel.
+ * @brief Maps Pond's 0-based track index to AMY's 1-based MIDI/synth channel.
  *
  *   Track 0 (LEAD)  -> Synth 1
  *   Track 1 (BASS)  -> Synth 2

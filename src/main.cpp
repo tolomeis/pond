@@ -1,6 +1,6 @@
 /**
  * @file main.cpp
- * @brief POND DAW entry point (`setup()` and `loop()` on Core 1) and dual-core boot choreography.
+ * @brief Pond DAW entry point (`setup()` and `loop()` on Core 1) and dual-core boot choreography.
  *
  * High-level architecture overview:
  *   - **Global singletons** (file-scoped inside an anonymous `namespace {}` so they aren't exposed

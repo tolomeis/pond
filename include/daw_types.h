@@ -2,7 +2,7 @@
 
 /**
  * @file daw_types.h
- * @brief Core data model, cross-core command protocol, and starter groove for POND DAW.
+ * @brief Core data model, cross-core command protocol, and starter groove for Pond DAW.
  *
  * Dual-Core Ownership Model (ESP32-S3):
  * - Core 1 (UI / Input): Owns `DawState`, reads `AudioTelemetry`, and sends `AudioCmd`
@@ -84,7 +84,7 @@ enum ViewMode : uint8_t {
  *
  * Hardware note (Cardputer ADV):
  *   The ES8311 audio codec has a single mono DAC driving both the speaker amp and the
- *   3.5 mm jack, so POND always runs clean, low-overhead mono I2S audio and outputs
+ *   3.5 mm jack, so Pond always runs clean, low-overhead mono I2S audio and outputs
  *   Pocket Operator / Korg Volca 2 PPQN sync pulses on Grove Port A GPIO `G1`
  *   (use a simple resistor divider into a TRS cable; G2 is reserved for future sync-in).
  */

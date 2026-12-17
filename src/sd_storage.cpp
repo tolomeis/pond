@@ -27,7 +27,7 @@ static constexpr uint16_t PROJECT_FORMAT_VERSION = 1;
 
 /** @brief Self-validating binary project image (~1.7 KB) written to `/pond/<name>.pnd`. */
 struct PondProjectFile {
-    char magic[4];              ///< Must equal "POND"
+    char magic[4];              ///< Must equal "Pond"
     uint16_t version;           ///< Format version (`PROJECT_FORMAT_VERSION`)
     uint16_t structSize;        ///< `sizeof(PondProjectFile)` sanity check
     uint16_t bpm;
@@ -52,7 +52,7 @@ bool buildProjectPath(const char* name, char* outPath, size_t outSize, char* out
     if (outClean && cleanSize > 0) {
         snprintf(outClean, cleanSize, "%s", clean);
     }
-    int n = snprintf(outPath, outSize, "%s/%s.pnd", POND_SD_DIR, clean);
+    int n = snprintf(outPath, outSize, "%s/%s.pnd", Pond_SD_DIR, clean);
     return (n > 0 && static_cast<size_t>(n) < outSize);
 }
 
@@ -88,8 +88,8 @@ bool initSd() {
         return false;
     }
 
-    if (!SD.exists(POND_SD_DIR)) {
-        if (!SD.mkdir(POND_SD_DIR)) {
+    if (!SD.exists(Pond_SD_DIR)) {
+        if (!SD.mkdir(Pond_SD_DIR)) {
             gSdReady = false;
             return false;
         }
@@ -259,7 +259,7 @@ int listProjects(char outNames[][MAX_PROJ_NAME], int maxCount) {
     if (!outNames || maxCount <= 0) return 0;
     if (!gSdReady && !initSd()) return 0;
 
-    File dir = SD.open(POND_SD_DIR);
+    File dir = SD.open(Pond_SD_DIR);
     if (!dir || !dir.isDirectory()) {
         if (dir) dir.close();
         return 0;

@@ -2,7 +2,7 @@
  * @file audio_engine.h
  * @brief Core 0 real-time audio engine, AMY synthesizer wrapper, and 4-track sequencer.
  *
- * POND uses a strict dual-core split on the ESP32-S3:
+ * Pond uses a strict dual-core split on the ESP32-S3:
  *   - Core 1 (Arduino `loop()`): scans the keyboard, edits UI state (`DawState`),
  *     draws the LCD, and enqueues lightweight `AudioCmd` messages into `_cmdQueue`.
  *   - Core 0 (`PondAudio` FreeRTOS task): owns all AMY calls, the block-quantized (2.9 ms)
@@ -25,7 +25,7 @@
 namespace pond {
 
 /**
- * @brief Dedicated Core 0 DSP + Sequencer host for POND.
+ * @brief Dedicated Core 0 DSP + Sequencer host for Pond.
  *
  * All public methods (except `begin()`) are thread-safe wrappers meant to be called
  * from Core 1. They package parameters into an `AudioCmd` struct and push it onto
@@ -182,7 +182,7 @@ private:
     /** @brief Returns the configured voice count for melodic `track` (used to guard 1-voice note-offs). */
     uint8_t voicesForTrack(uint8_t track) const;
 
-    /** @brief Maps POND track index (0..3) to AMY synth/MIDI channel (1, 2, 3, 10). */
+    /** @brief Maps Pond track index (0..3) to AMY synth/MIDI channel (1, 2, 3, 10). */
     uint8_t synthChannelForTrack(uint8_t track) const;
 
     /** @brief Advances the drift-free sequencer clock and melodic note gates by `samplesRendered` frames. */
