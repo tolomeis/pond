@@ -4,7 +4,7 @@
   <img src="docs/screenshots/pond_tour.gif" alt="Pond DAW animated UI tour" width="600" />
 </p>
 
-**Pond** is a dual-core Digital Audio Workstation & 4-track pocket groovebox for the **M5Stack Cardputer ADV** (ESP32-S3), powered by the **[AMY Synthesizer](https://github.com/shorepine/amy)** running on its own dedicated CPU core with an ultra-low-latency 128-sample audio pipeline.
+**Pond** is a dual-core Digital Audio Workstation & 4-track pocket groovebox for the **M5Stack Cardputer ADV** (ESP32-S3), powered by the **[AMY Synthesizer](https://github.com/shorepine/amy)** running on its own dedicated CPU core with a low-latency 128-sample audio pipeline.
 
 Press **`Space`** right after boot to hear the built-in groove, use **`Tab`** to switch between views, and press `` ` `` (backtick) on any screen for context-aware help.
 
@@ -18,7 +18,7 @@ Press **`Space`** right after boot to hear the built-in groove, use **`Tab`** to
   - **`T3 KEYS`** (Synth 3): 2-voice Juno-6 / DX7 chords & stabs
   - **`T4 808`**  (Synth 10): 8-lane TR-808 GM drum kit (`BD SD CP CH OH LT CB MA`)
 - **16-Step Sequencer & 8-Slot Pattern Bank (`BANK`)**:
-  - Sample-accurate Core 0 clock (`40`–`240` BPM) with **Swing (`50%`–`75%`)**, per-step **Gate (`25/50/75/100%`)**, **Accent**, and **Slide/Legato**.
+  - Drift-free Core 0 clock (`40`–`240` BPM) with **Swing (`50%`–`75%`)**, per-step **Gate (`25/50/75/100%`)**, **Accent**, and **Slide/Legato**.
   - **8-pattern bank (`P1`–`P8`)** with per-slot enable/skip cycling, queued bar-boundary switching, `LOOP 1` vs `CYCLE` mode, copy/paste/clear, and live groove fingerprints.
   - **Step-entry** right from the piano keyboard (auto-advances step!), dedicated **8-lane TR-808 Drum Grid**, and **Live Real-Time Recording (`REC*`)** with nearest-step quantization in `PLAY` view.
 - **Live Sound Design (`SYNTH`)**:
@@ -26,9 +26,9 @@ Press **`Space`** right after boot to hear the built-in groove, use **`Tab`** to
   - Live **Amp ADSR Envelope** (`A / D / S / R`) with an interactive graphical ADSR curve (`ENV` page) and zero-dropout factory patch reset.
 - **SD Card Project Save/Load & Settings (`MENU`)**:
   - Save, browse, load, and delete complete `.pnd` projects on microSD (`/pond/<name>.pnd`, compatible with M5Launcher cards), plus PO-SYNC, Swing, LCD Brightness, New Blank / Reload Demo, and live DSP/RAM/SD diagnostics.
-- **Ultra-Low-Latency Dual-Core Audio Engine (Core 0 / Core 1 Split)**:
+- **Low-Latency Dual-Core Audio Engine (Core 0 / Core 1 Split)**:
   - Dedicated Core 0 `PondAudio` task renders `128`-sample (`2.9 ms`) AMY audio blocks at `44.1 kHz` with `3 × 128` `M5Speaker` DMA on the Cardputer ADV's ES8311 mono codec.
-  - Lock-free / mutex-free cross-core design: non-blocking FreeRTOS `AudioCmd` queue + double-buffered 8-slot `PatternBank` swapped atomically (`std::atomic<const PatternBank*>`).
+  - Non-blocking cross-core design: FreeRTOS `AudioCmd` queue + lock-free atomic double-buffered 8-slot `PatternBank` (`std::atomic<const PatternBank*>`).
   - Hardware **PO-SYNC** 2 PPQN analog clock output on **Grove Port A `G1`** (aligned to audio output latency via `esp_timer`) to clock Pocket Operators & Korg Volcas.
 
 ---
@@ -73,7 +73,7 @@ Press **`Space`** right after boot to hear the built-in groove, use **`Tab`** to
 ## Installing / Flashing
 
 ### Option 1: M5Launcher (Recommended)
-1. Copy **`pond.bin`** from the project root to your Cardputer microSD card (or upload via M5Launcher WebUI).
+1. Download **`pond.bin`** from the **[Releases](../../releases)** page and copy it to your Cardputer microSD card (or upload via M5Launcher WebUI).
 2. Flash/install `pond.bin` directly in **M5Launcher**.
 
 ### Option 2: PlatformIO (Build & Flash from Source)
@@ -123,3 +123,9 @@ Lower Octave (C to B):
 
 A few projects inspired the design and functionalities of Pond. The main credit goes of course to **[AMY Synthesizer](https://github.com/shorepine/amy)** by Shore Pine Sound Systems (Dan Ellis & Brian Whitman), which packs an insane amount of synthesis power into a tiny ESP32 footprint.
 Thanks as well for workflow inspiration from the amazing **[MiniAcid](https://github.com/urtubia/miniacid)** by Urtubia and **GlideSynth**.
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE).
