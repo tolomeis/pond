@@ -245,7 +245,7 @@ private:
 
     uint16_t _bpm = 120;                   ///< Current sequencer tempo in beats per minute.
     uint8_t _swingPct = 50;                ///< Swing ratio (50 = straight 50/50, 66 = triplet swing).
-    float _masterVol = 0.80f;              ///< Hardware codec volume [0.0, 1.0].
+    float _masterVol = 0.40f;              ///< Hardware codec volume [0.0, 1.0].
     volatile SyncMode _syncMode = SYNC_OFF;///< External Grove G1 PO-SYNC mode (read by `esp_timer` callback).
     volatile bool _playing = false;        ///< True while the 16-step sequencer transport is running.
 

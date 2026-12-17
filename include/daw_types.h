@@ -313,7 +313,7 @@ struct DawState {
     int8_t octave = 4;                  // Keyboard base octave (1..6; 4 => C4 = MIDI 60)
     uint16_t bpm = 120;                 // Tempo in beats per minute (40..240)
     uint8_t swingPct = 50;              // Even/odd 16th-note swing ratio (50=straight..75=heavy)
-    float masterVol = 0.80f;            // Hardware speaker master volume (0.0..1.0)
+    float masterVol = 0.40f;            // Hardware speaker master volume (0.0..1.0)
     SyncMode syncMode = SYNC_OFF;       // External Grove G1 PO-SYNC pulse output (Off / G1)
     bool liveRec = false;               // Armed quantized live recording in PLAY view
     bool showHelp = false;              // True when the context-aware (` key) Help overlay is open
@@ -359,80 +359,184 @@ struct DawState {
 };
 
 /**
- * @brief Initializes default tracks and loads the "Time Vortex" Radiophonic starter groove.
+ * @brief Initializes default tracks and loads the 8-bar "Time Vortex" Doctor Who-inspired intro.
  *
- * Composed in E minor at 130 BPM with 64% galloping triplet swing as a homage to
- * Amy Pond (Doctor Who) and Delia Derbyshire's BBC Radiophonic Workshop sound.
+ * Composed in E minor at 128 BPM with 64% galloping triplet swing across all 8 pattern slots
+ * (`P1`–`P8`) as a homage to Amy Pond (Doctor Who) and Delia Derbyshire's BBC Radiophonic Workshop:
+ *   - P1..P2: Galloping Em bass intro + clock chimes + rising pickup into the main theme
+ *   - P3..P4: Theme A ("OOOOH-WEEEE-OOOOH" over Em -> G -> D)
+ *   - P5..P6: Theme B (Em -> C -> Am -> B7 with harmonic-minor D# tension)
+ *   - P7..P8: High-octave climax (Em -> G) + C -> B7 -> Em turnaround & 808 drum fill
  */
 inline void initDefaultDawState(DawState& s) {
-    s.bpm = 130;
+    s.bpm = 128;
     s.swingPct = 64; // Galloping Radiophonic triplet pulse
 
     s.tracks[0] = {ENGINE_JUNO,  32, 0.82f, false}; // T1 LEAD: Juno Lead I (sci-fi vibrato lead)
     s.tracks[1] = {ENGINE_JUNO,  31, 0.86f, false}; // T2 BASS: Juno Synth Bass I (galloping E-minor)
-    s.tracks[2] = {ENGINE_JUNO,  16, 0.68f, false}; // T3 KEYS: Juno Clock Chimes (time-vortex shimmer)
+    s.tracks[2] = {ENGINE_JUNO,  16, 0.66f, false}; // T3 KEYS: Juno Clock Chimes (time-vortex shimmer)
     s.tracks[3] = {ENGINE_DRUMS, 0,  0.88f, false}; // T4 808:  TR-808 Drum Kit
 
-    // Start from a clean slate
-    for (int t = 0; t < NUM_MELODIC_TRACKS; ++t) {
+    // Start all 8 slots from a clean slate
+    for (uint8_t p = 0; p < NUM_PATTERNS; ++p) {
+        s.editBank.slots[p] = Pattern{};
+        s.editBank.slots[p].enabled = true;
+    }
+
+    // Helper: fill a 16-step galloping bass bar (`root1` for beats 1-2, `root2` for beats 3-4,
+    // `turn1`/`turn2` for the classic steps 11 & 14 slide flourishes)
+    auto fillBassBar = [&](uint8_t p, uint8_t root1, uint8_t root2, uint8_t turn1, uint8_t turn2) {
+        Pattern& pat = s.editBank.slots[p];
+        const uint8_t notes[NUM_STEPS] = {
+            root1, 0, root1, root1,
+            root1, 0, root1, root1,
+            root2, 0, root2, turn1,
+            root2, 0, turn2, root2
+        };
         for (int i = 0; i < NUM_STEPS; ++i) {
-            s.activePattern().melodic[t][i] = {0, 2, STEP_NONE};
-        }
-    }
-    for (int i = 0; i < NUM_STEPS; ++i) {
-        s.activePattern().drumMask[i] = 0;
-        s.activePattern().drumAccent[i] = 0;
-    }
-
-    // T1 LEAD: Eerie Radiophonic sci-fi melody in E minor (B4 -> C5 glide-> B4 -> A4 -> G4 -> E4)
-    // TB-303 slide convention: STEP_SLIDE on step N ties & glides FROM step N INTO step N+1.
-    s.activePattern().melodic[0][0]  = {71, 4, STEP_ACCENT};              // B4
-    s.activePattern().melodic[0][3]  = {72, 2, STEP_SLIDE};               // C5 -> glides into B4@4
-    s.activePattern().melodic[0][4]  = {71, 4, STEP_ACCENT};              // B4
-    s.activePattern().melodic[0][8]  = {69, 3, STEP_NONE};                // A4
-    s.activePattern().melodic[0][10] = {67, 2, STEP_NONE};                // G4
-    s.activePattern().melodic[0][12] = {64, 4, STEP_ACCENT};              // E4
-
-    // T2 BASS: Iconic galloping E-minor Radiophonic ostinato (E2-E2-E2 ... G2-E2-D2)
-    static const uint8_t BASS_NOTES[NUM_STEPS] = {
-        40, 0,  40, 40,
-        40, 0,  40, 40,
-        40, 0,  40, 43,
-        40, 0,  38, 40
-    };
-    for (int i = 0; i < NUM_STEPS; ++i) {
-        if (BASS_NOTES[i] > 0) {
-            s.activePattern().melodic[1][i].note = BASS_NOTES[i];
-            s.activePattern().melodic[1][i].gate = (i % 4 == 0) ? 3 : 2;
+            if (notes[i] == 0) continue;
+            pat.melodic[1][i].note = notes[i];
+            pat.melodic[1][i].gate = (i % 4 == 0) ? 3 : 2;
             uint8_t fl = STEP_NONE;
             if (i % 4 == 0) fl |= STEP_ACCENT;
-            if (i == 10 || i == 14) fl |= STEP_SLIDE; // Glide 10->11 (E2->G2) and 14->15 (D2->E2)
-            s.activePattern().melodic[1][i].flags = fl;
+            if (i == 10 || i == 14) fl |= STEP_SLIDE;
+            pat.melodic[1][i].flags = fl;
         }
-    }
+    };
 
-    // T3 KEYS: Shimmering Time-Vortex clock chimes
-    s.activePattern().melodic[2][2]  = {76, 2, STEP_NONE};   // E5
-    s.activePattern().melodic[2][6]  = {71, 2, STEP_NONE};   // B4
-    s.activePattern().melodic[2][10] = {79, 2, STEP_ACCENT}; // G5
-    s.activePattern().melodic[2][14] = {78, 2, STEP_NONE};   // F#5
+    // Helper: place 4 shimmering clock-chime notes on steps 2, 6, 10, 14
+    auto fillChimes = [&](uint8_t p, uint8_t c0, uint8_t c1, uint8_t c2, uint8_t c3) {
+        Pattern& pat = s.editBank.slots[p];
+        if (c0) pat.melodic[2][2]  = {c0, 2, STEP_NONE};
+        if (c1) pat.melodic[2][6]  = {c1, 2, STEP_NONE};
+        if (c2) pat.melodic[2][10] = {c2, 2, STEP_ACCENT};
+        if (c3) pat.melodic[2][14] = {c3, 2, STEP_NONE};
+    };
 
-    // T4 808 Drums: Galloping electronic pulse (bit0=BD,1=SD,2=CP,3=CH,4=OH,5=LT,6=CB,7=MA)
-    static const uint8_t DRUMS[NUM_STEPS] = {
+    // Drum bitmask legend: bit0=BD, 1=SD, 2=CP, 3=CH, 4=OH, 5=LT, 6=CB, 7=MA
+    static const uint8_t DRUMS_INTRO[NUM_STEPS] = {
+        0b00001001, 0b00000000, 0b00001000, 0b00001000,
+        0b00001000, 0b00000000, 0b00001000, 0b00001001,
+        0b00001001, 0b00000000, 0b00001000, 0b00001000,
+        0b00001000, 0b00000000, 0b00010000, 0b00001000
+    };
+    static const uint8_t DRUMS_MAIN[NUM_STEPS] = {
         0b00001001, 0b00000000, 0b00001000, 0b00001000,
         0b00001110, 0b00000000, 0b00001000, 0b00001001,
         0b00001001, 0b00000000, 0b00001000, 0b00001000,
         0b00001110, 0b00000000, 0b00010000, 0b00001000
     };
-    for (int i = 0; i < NUM_STEPS; ++i) {
-        s.activePattern().drumMask[i] = DRUMS[i];
-        if (i == 0 || i == 4 || i == 8 || i == 12) {
-            s.activePattern().drumAccent[i] = DRUMS[i] & 0b00000111;
-        }
-    }
+    static const uint8_t DRUMS_CLIMAX[NUM_STEPS] = {
+        0b10001001, 0b00000000, 0b10001000, 0b00001001,
+        0b10001110, 0b00000000, 0b00010000, 0b00001001,
+        0b10001001, 0b00000000, 0b10001000, 0b00001000,
+        0b11001110, 0b00000000, 0b00010000, 0b10001000
+    };
+    static const uint8_t DRUMS_FILL[NUM_STEPS] = {
+        0b00001001, 0b00000000, 0b00001000, 0b00001000,
+        0b00001110, 0b00000000, 0b00001000, 0b00001001,
+        0b00001001, 0b00000000, 0b00001000, 0b00001000,
+        0b00100110, 0b00000010, 0b00100110, 0b01100111
+    };
 
-    s.activePattern().enabled = true; // Only pattern 0 is enabled for playback at boot
-    s.patterns[0] = s.editBank;       // Sync Core 0's initial live buffer before AudioEngine::begin()
+    auto fillDrums = [&](uint8_t p, const uint8_t* mask, bool fillAccentEnd = false) {
+        Pattern& pat = s.editBank.slots[p];
+        for (int i = 0; i < NUM_STEPS; ++i) {
+            pat.drumMask[i] = mask[i];
+            if (i == 0 || i == 4 || i == 8 || i == 12 || (fillAccentEnd && i >= 12)) {
+                pat.drumAccent[i] = mask[i] & 0b01100111;
+            }
+        }
+    };
+
+    // P1: Intro Bar 1 — Ominous galloping Em bass + sparse pulse (no lead yet)
+    fillBassBar(0, 40, 40, 43, 38); // E2 .. G2 / D2
+    fillChimes (0, 76,  0, 71,  0); // E5, B4
+    fillDrums  (0, DRUMS_INTRO);
+
+    // P2: Intro Bar 2 — Full 808 enters + rising E4->G4 lead pickup into Theme A
+    fillBassBar(1, 40, 40, 43, 42); // E2 .. G2 / F#2
+    fillChimes (1, 76, 71, 79, 78); // E5, B4, G5, F#5
+    fillDrums  (1, DRUMS_MAIN);
+    s.editBank.slots[1].melodic[0][12] = {64, 3, STEP_NONE};  // E4
+    s.editBank.slots[1].melodic[0][14] = {67, 3, STEP_SLIDE}; // G4 -> swoops into B4 on P3
+
+    // P3: Theme A1 — Iconic "OOOOH-WEEEE-OOOOH" sci-fi melody over Em
+    fillBassBar(2, 40, 40, 43, 38);
+    fillChimes (2, 76, 71, 79, 78);
+    fillDrums  (2, DRUMS_MAIN);
+    s.editBank.slots[2].melodic[0][0]  = {71, 4, STEP_ACCENT}; // B4
+    s.editBank.slots[2].melodic[0][3]  = {72, 2, STEP_SLIDE};  // C5 -> B4
+    s.editBank.slots[2].melodic[0][4]  = {71, 4, STEP_ACCENT}; // B4
+    s.editBank.slots[2].melodic[0][8]  = {69, 3, STEP_NONE};   // A4
+    s.editBank.slots[2].melodic[0][10] = {67, 3, STEP_NONE};   // G4
+    s.editBank.slots[2].melodic[0][12] = {66, 3, STEP_NONE};   // F#4
+    s.editBank.slots[2].melodic[0][14] = {64, 3, STEP_NONE};   // E4
+
+    // P4: Theme A2 — Harmonic lift to G -> D
+    fillBassBar(3, 43, 38, 42, 40); // G2 -> D2 (F#2 / E2 turns)
+    fillChimes (3, 79, 74, 81, 78); // G5, D5, A5, F#5
+    fillDrums  (3, DRUMS_MAIN);
+    s.editBank.slots[3].melodic[0][0]  = {67, 3, STEP_ACCENT}; // G4
+    s.editBank.slots[3].melodic[0][2]  = {69, 3, STEP_SLIDE};  // A4 -> B4
+    s.editBank.slots[3].melodic[0][4]  = {71, 4, STEP_ACCENT}; // B4
+    s.editBank.slots[3].melodic[0][8]  = {74, 4, STEP_ACCENT}; // D5
+    s.editBank.slots[3].melodic[0][11] = {72, 2, STEP_SLIDE};  // C5 -> B4
+    s.editBank.slots[3].melodic[0][12] = {71, 3, STEP_NONE};   // B4
+    s.editBank.slots[3].melodic[0][14] = {69, 3, STEP_NONE};   // A4
+
+    // P5: Theme B1 — Soaring Em -> C drop
+    fillBassBar(4, 40, 36, 40, 38); // E2 -> C2
+    fillChimes (4, 76, 71, 79, 72); // E5, B4, G5, C5
+    fillDrums  (4, DRUMS_MAIN);
+    s.editBank.slots[4].melodic[0][0]  = {64, 3, STEP_SLIDE};  // E4 -> B4
+    s.editBank.slots[4].melodic[0][2]  = {71, 4, STEP_ACCENT}; // B4
+    s.editBank.slots[4].melodic[0][6]  = {72, 3, STEP_SLIDE};  // C5 -> B4
+    s.editBank.slots[4].melodic[0][8]  = {71, 4, STEP_ACCENT}; // B4
+    s.editBank.slots[4].melodic[0][10] = {67, 3, STEP_NONE};   // G4
+    s.editBank.slots[4].melodic[0][12] = {64, 3, STEP_NONE};   // E4
+    s.editBank.slots[4].melodic[0][14] = {67, 3, STEP_SLIDE};  // G4 -> A4
+
+    // P6: Theme B2 — Am -> B7 harmonic-minor Radiophonic tension (D#4!)
+    fillBassBar(5, 33, 35, 39, 42); // A1 -> B1 (D#2 / F#2)
+    fillChimes (5, 81, 76, 78, 75); // A5, E5, F#5, D#5
+    fillDrums  (5, DRUMS_MAIN);
+    s.editBank.slots[5].melodic[0][0]  = {69, 4, STEP_ACCENT}; // A4
+    s.editBank.slots[5].melodic[0][4]  = {72, 3, STEP_ACCENT}; // C5
+    s.editBank.slots[5].melodic[0][6]  = {71, 3, STEP_SLIDE};  // B4 -> A4
+    s.editBank.slots[5].melodic[0][8]  = {69, 3, STEP_NONE};   // A4
+    s.editBank.slots[5].melodic[0][10] = {67, 3, STEP_NONE};   // G4
+    s.editBank.slots[5].melodic[0][12] = {66, 3, STEP_ACCENT}; // F#4
+    s.editBank.slots[5].melodic[0][14] = {63, 3, STEP_NONE};   // D#4 (B7 tension!)
+
+    // P7: Theme C1 — High-octave sci-fi climax (E5 -> G5 over Em -> G)
+    fillBassBar(6, 40, 43, 45, 42); // E2 -> G2 (A2 / F#2)
+    fillChimes (6, 83, 79, 74, 71); // B5, G5, D5, B4
+    fillDrums  (6, DRUMS_CLIMAX);
+    s.editBank.slots[6].melodic[0][0]  = {76, 4, STEP_ACCENT}; // E5
+    s.editBank.slots[6].melodic[0][3]  = {74, 2, STEP_SLIDE};  // D5 -> E5
+    s.editBank.slots[6].melodic[0][4]  = {76, 4, STEP_ACCENT}; // E5
+    s.editBank.slots[6].melodic[0][8]  = {79, 4, STEP_ACCENT}; // G5
+    s.editBank.slots[6].melodic[0][10] = {78, 3, STEP_SLIDE};  // F#5 -> E5
+    s.editBank.slots[6].melodic[0][12] = {76, 3, STEP_NONE};   // E5
+    s.editBank.slots[6].melodic[0][14] = {74, 3, STEP_NONE};   // D5
+
+    // P8: Turnaround & 808 Drum Fill (C -> B7 -> Em back into P1)
+    fillBassBar(7, 36, 35, 38, 40); // C2 -> B1 (D2 / E2 turnaround)
+    fillChimes (7, 79, 78, 75, 76); // G5, F#5, D#5, E5
+    fillDrums  (7, DRUMS_FILL, true);
+    s.editBank.slots[7].melodic[0][0]  = {72, 3, STEP_ACCENT}; // C5
+    s.editBank.slots[7].melodic[0][2]  = {71, 3, STEP_SLIDE};  // B4 -> A4
+    s.editBank.slots[7].melodic[0][4]  = {69, 3, STEP_NONE};   // A4
+    s.editBank.slots[7].melodic[0][6]  = {67, 3, STEP_NONE};   // G4
+    s.editBank.slots[7].melodic[0][8]  = {66, 3, STEP_ACCENT}; // F#4
+    s.editBank.slots[7].melodic[0][10] = {67, 3, STEP_SLIDE};  // G4 -> F#4
+    s.editBank.slots[7].melodic[0][12] = {66, 3, STEP_NONE};   // F#4
+    s.editBank.slots[7].melodic[0][14] = {64, 4, STEP_ACCENT}; // E4 (resolves into P1!)
+
+    s.currentEditPattern = 0;
+    s.currentPlayPattern = 0;
+    s.patterns[0] = s.editBank; // Sync Core 0's initial live buffer before AudioEngine::begin()
     s.patternIdx = 0;
 }
 
