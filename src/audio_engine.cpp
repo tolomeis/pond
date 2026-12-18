@@ -530,7 +530,7 @@ void AudioEngine::initAmy() {
     cfg.platform.multithread = 0;
     // 32 drums + 8 bass + 16 keys + 44 lead = 100 oscs max -> 120 gives clean headroom
     cfg.max_buses = 2;
-    cfg.max_oscs = 120;
+    cfg.max_oscs = 128; //! we have ram to spare (for now) so we can load the true 808
     cfg.max_voices = 16;
     cfg.max_synths = 16;
     cfg.max_memory_patches = 4;
