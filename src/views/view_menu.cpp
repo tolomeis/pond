@@ -113,6 +113,7 @@ void onOpenLoad(void* rawCtx) {
     gLoadScroll = 0;
     gDeleteArmedIdx = -1;
     gMode = MENU_MODE_LOAD_LIST;
+    ctx->state->modalOpen = true;
     ctx->state->dirty = true;
 }
 
@@ -287,6 +288,7 @@ void handleSaveNameInput(DawState& state, const InputFrame& in) {
 void handleLoadListInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
     if (in.esc || in.navLeft) {
         gMode = MENU_MODE_MAIN;
+        state.modalOpen = false;
         gDeleteArmedIdx = -1;
         state.dirty = true;
         return;
@@ -294,6 +296,7 @@ void handleLoadListInput(DawState& state, AudioEngine& audio, const InputFrame& 
 
     if (gProjCount == 0) {
         gMode = MENU_MODE_MAIN;
+        state.modalOpen = false;
         state.dirty = true;
         return;
     }
@@ -319,6 +322,7 @@ void handleLoadListInput(DawState& state, AudioEngine& audio, const InputFrame& 
         const char* target = gProjList[gLoadCursor];
         bool ok = storage::loadProject(state, audio, target);
         gMode = MENU_MODE_MAIN;
+        state.modalOpen = false;
         gDeleteArmedIdx = -1;
         if (ok) {
             char msg[32];
@@ -339,6 +343,7 @@ void handleLoadListInput(DawState& state, AudioEngine& audio, const InputFrame& 
             actions::showToast(state, ok ? "FILE DELETED" : "DELETE FAILED", 900);
             if (gProjCount == 0) {
                 gMode = MENU_MODE_MAIN;
+                state.modalOpen = false;
             }
         } else {
             gDeleteArmedIdx = gLoadCursor;

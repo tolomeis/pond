@@ -150,6 +150,21 @@ void playOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
                             ? static_cast<uint8_t>((curStp + 1) % NUM_STEPS)
                             : curStp;
                         uint8_t recPatIdx = (tel.playingPattern < NUM_PATTERNS) ? tel.playingPattern : 0;
+                        // If a hit late on step 15 rounds forward to step 0, mirror Core 0's bar-wrap
+                        // pattern rule so the downbeat lands in the incoming bar instead of the outgoing one.
+                        if (roundNext && curStp == (NUM_STEPS - 1)) {
+                            if (state.queuedPattern >= 0 && state.queuedPattern < NUM_PATTERNS) {
+                                recPatIdx = static_cast<uint8_t>(state.queuedPattern);
+                            } else if (!state.loopSinglePattern) {
+                                for (uint8_t i = 0; i < NUM_PATTERNS; ++i) {
+                                    uint8_t cand = static_cast<uint8_t>((recPatIdx + i + 1U) % NUM_PATTERNS);
+                                    if (state.editBank.slots[cand].enabled) {
+                                        recPatIdx = cand;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
                         Pattern& recPat = state.editBank.slots[recPatIdx];
                         if (state.activeTrack < NUM_MELODIC_TRACKS) {
                             MelodicStep ms = {

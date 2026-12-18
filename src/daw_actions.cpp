@@ -157,8 +157,8 @@ void toggleSyncMode(DawState& state, AudioEngine& audio) {
 
 void commitPatternIfDirty(DawState& state, AudioEngine& audio) {
     if (!state.patternDirty) return;
-    uint8_t next = 1 - state.patternIdx;
-    state.patterns[next] = state.editBank; // Copy full 8-slot bank into the inactive buffer
+    uint8_t next = static_cast<uint8_t>((state.patternIdx + 1U) % DawState::AUDIO_BANK_SLOTS);
+    state.patterns[next] = state.editBank; // Copy full 8-slot bank into the next rotating ring slot
     audio.setPatternBank(&state.patterns[next]);
     state.patternIdx = next;
     state.patternDirty = false;

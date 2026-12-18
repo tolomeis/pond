@@ -145,7 +145,7 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
         actions::showToast(state, wantPlay ? "PLAY" : "STOPPED", 750);
     }
 
-    if (in.esc) {
+    if (in.esc && !(state.view == VIEW_MENU && state.modalOpen)) {
         actions::releaseAllNotes(state, audio);
         state.liveRec = false;
         audio.stopTransport();

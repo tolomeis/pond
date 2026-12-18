@@ -179,6 +179,9 @@ private:
     /** @brief Sends `_tracks[track].volume` to AMY's per-synth mix level (`synth_level`). */
     void applyTrackLevel(uint8_t track);
 
+    /** @brief Maps `_masterVol` (0..1) through a perceptual curve into AMY's pre-clipper bus volume. */
+    void applyMasterVolume();
+
     /** @brief Returns the configured voice count for melodic `track` (used to guard 1-voice note-offs). */
     uint8_t voicesForTrack(uint8_t track) const;
 
@@ -245,7 +248,7 @@ private:
 
     uint16_t _bpm = 120;                   ///< Current sequencer tempo in beats per minute.
     uint8_t _swingPct = 50;                ///< Swing ratio (50 = straight 50/50, 66 = triplet swing).
-    float _masterVol = 0.40f;              ///< Hardware codec volume [0.0, 1.0].
+    float _masterVol = 0.40f;              ///< Master output volume [0.0, 1.0] (drives AMY pre-clipper bus gain).
     volatile SyncMode _syncMode = SYNC_OFF;///< External Grove G1 PO-SYNC mode (read by `esp_timer` callback).
     volatile bool _playing = false;        ///< True while the 16-step sequencer transport is running.
 

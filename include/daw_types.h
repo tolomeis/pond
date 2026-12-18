@@ -313,11 +313,12 @@ struct DawState {
     int8_t octave = 4;                  // Keyboard base octave (1..6; 4 => C4 = MIDI 60)
     uint16_t bpm = 120;                 // Tempo in beats per minute (40..240)
     uint8_t swingPct = 50;              // Even/odd 16th-note swing ratio (50=straight..75=heavy)
-    float masterVol = 0.40f;            // Hardware speaker master volume (0.0..1.0)
+    float masterVol = 0.40f;            // Master output volume (0.0..1.0, drives AMY pre-clipper bus gain)
     SyncMode syncMode = SYNC_OFF;       // External Grove G1 PO-SYNC pulse output (Off / G1)
     bool liveRec = false;               // Armed quantized live recording in PLAY view
     bool showHelp = false;              // True when the context-aware (` key) Help overlay is open
     bool textInputActive = false;       // True while typing a filename in MENU (suspends global hotkeys)
+    bool modalOpen = false;             // True while MENU Load browser is open (lets Esc close modal without Panic)
     uint8_t lcdBrightness = 200;        // LCD backlight brightness (40..255)
     char projectName[20] = "timevortex"; // Active project stem (saved as `/pond/<name>.pnd`)
 
@@ -333,11 +334,12 @@ struct DawState {
     uint8_t lastEntryNote = 60;         // Last note entered in SEQ (reused by Enter toggle)
 
     TrackConfig tracks[NUM_TRACKS];
-    // Core 1 always edits `editBank`, then `commitPatternIfDirty()` copies it into the
-    // inactive `patterns[1 - patternIdx]` slot and atomically swaps Core 0's pointer.
+    // Core 1 always edits `editBank`, then `commitPatternIfDirty()` copies it into the next
+    // slot of the 3-slot rotating `patterns[]` ring and atomically swaps Core 0's pointer.
+    static constexpr uint8_t AUDIO_BANK_SLOTS = 3;
     PatternBank editBank;                // Core 1 working copy of the 8-pattern bank
-    PatternBank patterns[2];             // Double-buffered pattern bank read by Core 0
-    uint8_t patternIdx = 0;              // Buffer index (0 or 1) currently live on Core 0
+    PatternBank patterns[AUDIO_BANK_SLOTS]; // Triple-buffered pattern bank read by Core 0
+    uint8_t patternIdx = 0;              // Buffer index (0..2) currently live on Core 0
     // uint8_t patternEnabledMask = 0x00;  // Bit `p` set => pattern `p` is enabled for playback (0..7) //!  we use bool inside Pattern. Better? Worse? who knows
 
     uint8_t currentEditPattern = 0;

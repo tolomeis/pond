@@ -21,6 +21,7 @@
 
 #include <M5Cardputer.h>
 #include <AMY-Arduino.h>
+#include <math.h>
 #include <string.h>
 
 namespace pond {
@@ -78,13 +79,16 @@ void AudioEngine::configureSpeaker() {
     spk.i2s_port = I2S_NUM_1;
     spk.sample_rate = AMY_SAMPLE_RATE;
     spk.stereo = false;         // ES8311 has a single mono DAC
-    spk.magnification = 16;     // M5Speaker internal mixer gain scaling (default 16 = unity)
+    spk.magnification = 8;      // Exact ~1.0x unity pass-through in mono at setVolume(255) (16 would double & clip!)
     spk.task_pinned_core = 1;   // Keep M5Speaker's mixer OFF the AMY render core (see above)
     spk.dma_buf_len = AMY_BLOCK_SIZE;
     spk.dma_buf_count = 3;
     M5Cardputer.Speaker.config(spk);
     M5Cardputer.Speaker.begin();
-    M5Cardputer.Speaker.setVolume(static_cast<uint8_t>(_masterVol * 255.0f));
+    //M5Cardputer.Speaker.setVolume(static_cast<uint8_t>(_masterVol * 255.0f));
+    // Leave M5Speaker at unity (255); Master Volume drives AMY's pre-clipper bus gain (`e.volume`)
+    // so lowering volume gives real headroom before soft-clipping and smoothly ramps without clicks.
+    M5Cardputer.Speaker.setVolume(255);
     M5Cardputer.Speaker.setAllChannelVolume(255);
     M5Cardputer.Speaker.setChannelVolume(0, 255);
 }
@@ -396,6 +400,18 @@ void AudioEngine::applyTrackLevel(uint8_t track) {
     amy_add_event(&e);
 }
 
+void AudioEngine::applyMasterVolume() {
+    // Perceptual curve (vol^1.5 * 1.4) applied in AMY's high-precision summing bus BEFORE
+    // soft-clipping and smoothly sample-ramped across the block by AMY (zero clicks):
+    //   0.40 -> 0.35 (clean default headroom)
+    //   0.75 -> 0.91 (full punchy mix)
+    //   1.00 -> 1.40 (loud max output, gently engages AMY soft-clipper on big peaks)
+    float v = _masterVol < 0.0f ? 0.0f : (_masterVol > 1.0f ? 1.0f : _masterVol);
+    amy_event e = amy_default_event();
+    e.volume = v * sqrtf(v) * 1.4f;
+    amy_add_event(&e);
+}
+
 /**
  * @brief Loads an engine + preset onto a melodic track's AMY synth channel (1, 2, or 3).
  *
@@ -519,12 +535,8 @@ void AudioEngine::initAmy() {
     amy_start(cfg);
     _telemetry.bootStage = 2;
 
-    // Master AMY output gain (1.6x gives punchy headroom without clipping 4 tracks)
-    {
-        amy_event e = amy_default_event();
-        e.volume = 1.6f;
-        amy_add_event(&e);
-    }
+    // Apply initial Master Volume via AMY's pre-clipper bus gain
+    applyMasterVolume();
 
     // Track 3 (Synth 10): Built-in 808 GM Drum Kit (always loaded)
     {
@@ -745,7 +757,7 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
         }
         case CMD_SET_VOLUME: {
             _masterVol = cmd.value < 0.0f ? 0.0f : (cmd.value > 1.0f ? 1.0f : cmd.value);
-            M5Cardputer.Speaker.setVolume(static_cast<uint8_t>(_masterVol * 255.0f));
+            applyMasterVolume();
             break;
         }
         case CMD_SET_BPM: {
@@ -830,6 +842,12 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
         }
         case CMD_SET_SYNTH_PARAM: {
             if (cmd.paramA >= NUM_MELODIC_TRACKS) break;
+            if (_pendingFilterSnapshot[cmd.paramA]) {
+                // Flush pending patch-load deltas so factory filter/ADSR are captured BEFORE
+                // any saved project or immediate user overrides touch osc 0.
+                amy_execute_deltas();
+                snapshotFactoryFilter(cmd.paramA);
+            }
             TrackConfig& tr = _tracks[cmd.paramA];
             float clamped = cmd.value < 0.0f ? 0.0f : (cmd.value > 1.0f ? 1.0f : cmd.value);
             switch (static_cast<SynthParam>(cmd.paramB)) {
