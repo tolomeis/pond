@@ -62,9 +62,10 @@ static const float DRUM_BASE_VEL[NUM_DRUM_LANES] = {
  *   - I2S1 BCK = GPIO 41, WS (LRCLK) = GPIO 43, DOUT = GPIO 42 (MCLK unused).
  *   - ES8311 (I2C addr 0x18) is a single-DAC mono codec feeding both the speaker amp and 3.5 mm jack,
  *     so we always stream lean 1-channel mono DMA (256 bytes/block).
- *   - `task_pinned_core = 1`: M5Speaker's mixer/DMA feeder task must NOT share Core 0 with `PondAudio`.
+ *   - `task_pinned_core = 0`: M5Speaker's mixer/DMA feeder task must NOT share Core 1 with `PondAudio`.
  *     At equal priority (2) FreeRTOS never preempts the AMY render loop for it, so once the sequencer
- *     loads Core 0 the DMA ring runs dry (noise, then stall). On Core 1 its priority 2 still
+ *     loads the audio core the DMA ring runs dry (noise, then stall). On Core 0 it only yields to
+ *     AMY's helper render task (which sleeps after its half of each block), and its priority 2 still
  *     outranks Arduino `loop()` (priority 1), so UI work can never starve audio output.
  */
 void AudioEngine::configureSpeaker() {
@@ -80,7 +81,7 @@ void AudioEngine::configureSpeaker() {
     spk.sample_rate = AMY_SAMPLE_RATE;
     spk.stereo = false;         // ES8311 has a single mono DAC
     spk.magnification = 8;      // Exact ~1.0x unity pass-through in mono at setVolume(255) (16 would double & clip!)
-    spk.task_pinned_core = 1;   // Keep M5Speaker's mixer OFF the AMY render core (see above)
+    spk.task_pinned_core = 0;   // Keep M5Speaker's mixer OFF the PondAudio core (see above)
     spk.dma_buf_len = AMY_BLOCK_SIZE;
     spk.dma_buf_count = 3;
     M5Cardputer.Speaker.config(spk);
@@ -171,10 +172,12 @@ bool AudioEngine::begin(const DawState& initialState) {
         return false;
     }
 
-    // Pin dedicated AMY audio + sequencer task exclusively to Core 0:
+    // Pin dedicated AMY audio + sequencer task exclusively to Core 1:
     //   - Stack: 20480 bytes (20 KB) — AMY's init & patch parser need generous stack headroom
     //   - Priority: 2 — above idle (0) and Arduino loop (1), keeping audio stutter-free
-    //   - Core ID: 0 — leaves Core 1 completely free for LCD SPI DMA and 1 kHz keyboard polling
+    //   - Core ID: 1 — AMY's multicore helper render task is hard-pinned to Core 0
+    //     (`AMY_RENDER_TASK_COREID` in amy.h), so PondAudio must live on the other core.
+    //     The UI loop, M5Speaker task and hardware ISRs all sit on Core 0 (`-DARDUINO_RUNNING_CORE=0`).
     BaseType_t ok = xTaskCreatePinnedToCore(
         audioTaskEntry,
         "PondAudio",
@@ -182,7 +185,7 @@ bool AudioEngine::begin(const DawState& initialState) {
         this,
         2,
         &_taskHandle,
-        0
+        1
     );
     return ok == pdPASS;
 }
@@ -503,8 +506,10 @@ void AudioEngine::configureSynthTrack(uint8_t track, EngineType engine, uint8_t 
  *     them to `M5Cardputer.Speaker`, so AMY does not spawn its own I2S driver or extra tasks.
  *   - `reverb = 0`, `chorus = 0`, `echo = 0`: stereo reverb alone consumes ~110 KB of DRAM,
  *     which would OOM the ESP32-S3 alongside the LCD sprite and FreeRTOS stacks.
- *   - `multicore = 0`, `multithread = 0`: keeps 100% of AMY rendering inside this Core 0 task
- *     so Core 1 has 0% DSP load and never drops keypresses.
+ *   - `multicore = 1`, `multithread = 0`: `amy_update()` (called from this Core 1 task) wakes AMY's
+ *     helper render task on Core 0, renders the upper half of the oscs here, and waits for the helper's
+ *     lower half. AMY alternates new voices between the halves. No extra locking is needed: every
+ *     `amy_add_event()` happens in this task outside `amy_update()`, while the helper is idle.
  *   - `max_buses = 2`, `max_oscs = 120`: fits all 4 tracks simultaneously with ~98 KB free heap.
  */
 void AudioEngine::initAmy() {
@@ -520,8 +525,8 @@ void AudioEngine::initAmy() {
     cfg.features.echo = 0;
     cfg.features.custom = 0;
     cfg.features.partials = 1; // Needed for patch 256 (2v Grand)
-    // Dedicated single-core audio rendering inside this Core 0 task (0% DSP load on Core 1 UI)
-    cfg.platform.multicore = 0;
+    // Split osc rendering across both cores (this task on Core 1 + AMY's helper on Core 0)
+    cfg.platform.multicore = 1;
     cfg.platform.multithread = 0;
     // 32 drums + 8 bass + 16 keys + 44 lead = 100 oscs max -> 120 gives clean headroom
     cfg.max_buses = 2;
