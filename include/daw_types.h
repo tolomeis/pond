@@ -232,6 +232,7 @@ inline void resetTrackAdsr(TrackConfig& tr) {
 enum AudioCmdType : uint8_t {
     CMD_NOTE_ON = 0,
     CMD_NOTE_OFF,
+    CMD_PREVIEW_NOTE,
     CMD_ALL_NOTES_OFF,
     CMD_SET_TRACK_PATCH,
     // CMD_SET_MELODIC_STEP, // related to the pattern but we now edit the shared pattern directly

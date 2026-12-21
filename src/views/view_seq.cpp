@@ -42,7 +42,7 @@ void seqOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
             cur.flags = STEP_NONE;
         } else {
             cur.note = state.lastEntryNote;
-            audio.noteOn(state.seqTrack, cur.note, 0.75f);
+            audio.previewNote(state.seqTrack, cur.note, 0.75f);
         }
         state.patternDirty = true;
         state.dirty = true;
@@ -75,7 +75,7 @@ void seqOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
             cur.note = static_cast<uint8_t>(nn < 12 ? 12 : nn);
             state.lastEntryNote = cur.note;
             state.patternDirty = true;
-            audio.noteOn(state.seqTrack, cur.note, 0.70f);
+            audio.previewNote(state.seqTrack, cur.note, 0.70f);
             state.dirty = true;
         }
         if (in.keyPressed(']') && cur.note > 0) {
@@ -84,7 +84,7 @@ void seqOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
             cur.note = static_cast<uint8_t>(nn > 108 ? 108 : nn);
             state.lastEntryNote = cur.note;
             state.patternDirty = true;
-            audio.noteOn(state.seqTrack, cur.note, 0.70f);
+            audio.previewNote(state.seqTrack, cur.note, 0.70f);
             state.dirty = true;
         }
 
@@ -116,7 +116,7 @@ void seqOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
                 state.lastEntryNote = cur.note;
                 state.lastNote = static_cast<int8_t>(midi);
                 state.patternDirty = true;
-                audio.noteOn(state.seqTrack, cur.note, 0.75f);
+                audio.previewNote(state.seqTrack, cur.note, 0.75f);
                 state.seqStep = (state.seqStep + 1) % NUM_STEPS;
                 state.dirty = true;
                 break;

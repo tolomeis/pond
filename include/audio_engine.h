@@ -54,6 +54,9 @@ public:
     /** @brief Releases a live MIDI note on `track` (0..3). */
     void noteOff(uint8_t track, uint8_t note);
 
+    /** @brief Auditions a melodic note on `track` with an automatic note-off after `durationMs`. */
+    void previewNote(uint8_t track, uint8_t note, float velocity = 0.75f, uint16_t durationMs = 180);
+
     /** @brief Panic: silences every AMY synth channel (1, 2, 3, 10) immediately. */
     void allNotesOff();
 
@@ -199,6 +202,12 @@ private:
     /** @brief Sends note-off to AMY for whichever sequencer note is currently held on melodic `track`. */
     void releaseSeqNote(uint8_t track);
 
+    /** @brief Sends note-off to AMY for whichever SEQ audition preview note is held on melodic `track`. */
+    void releasePreviewNote(uint8_t track);
+
+    /** @brief Ticks per-track SEQ audition preview gate timers (runs even when transport is stopped). */
+    void advancePreviewGates(uint32_t samplesRendered);
+
     /** @brief Computes exact length of `step` in audio frames (samples), applying `_bpm` and `_swingPct`. */
     double stepDurationSamples(uint8_t step) const;
 
@@ -257,6 +266,8 @@ private:
     int8_t _seqActiveNote[NUM_MELODIC_TRACKS] = {-1, -1, -1};  ///< Currently sounding sequencer note per track (-1 = none).
     int8_t _monoLastNote[NUM_MELODIC_TRACKS]  = {-1, -1, -1};  ///< Last note-on pitch (protects 1-voice synths from stale note-offs).
     int32_t _seqGateRemain[NUM_MELODIC_TRACKS] = {0, 0, 0};    ///< Samples left until `_seqActiveNote[t]` is released.
+    int8_t _previewNote[NUM_MELODIC_TRACKS] = {-1, -1, -1};    ///< Currently sounding SEQ audition note per track (-1 = none).
+    int32_t _previewRemain[NUM_MELODIC_TRACKS] = {0, 0, 0};    ///< Samples left until `_previewNote[t]` auto-releases.
     bool _seqSlideFromPrev[NUM_MELODIC_TRACKS] = {false, false, false}; ///< TB-303 slide: true if previous step had `STEP_SLIDE`.
     uint16_t _trackPortamento[NUM_MELODIC_TRACKS] = {0, 0, 0}; ///< Cached AMY `portamento_ms` per melodic track.
 

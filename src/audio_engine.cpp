@@ -232,6 +232,16 @@ void AudioEngine::noteOff(uint8_t track, uint8_t note) {
     sendCmd(c);
 }
 
+void AudioEngine::previewNote(uint8_t track, uint8_t note, float velocity, uint16_t durationMs) {
+    AudioCmd c = {};
+    c.type = CMD_PREVIEW_NOTE;
+    c.paramA = track;
+    c.note = note;
+    c.paramB = durationMs;
+    c.value = velocity;
+    sendCmd(c);
+}
+
 void AudioEngine::allNotesOff() {
     AudioCmd c = {};
     c.type = CMD_ALL_NOTES_OFF;
@@ -443,6 +453,7 @@ void AudioEngine::configureSynthTrack(uint8_t track, EngineType engine, uint8_t 
     // Silence any sounding sequencer or live note on this synth before swapping its patch
     uint8_t synthCh = synthChannelForTrack(track);
     releaseSeqNote(track);
+    releasePreviewNote(track);
     {
         amy_event off = amy_default_event();
         off.synth = synthCh;
@@ -627,6 +638,36 @@ void AudioEngine::releaseSeqNote(uint8_t track) {
     }
 }
 
+void AudioEngine::releasePreviewNote(uint8_t track) {
+    if (track >= NUM_MELODIC_TRACKS) return;
+    if (_previewNote[track] >= 0) {
+        bool safeToRelease = (voicesForTrack(track) > 1) || (_monoLastNote[track] == _previewNote[track]);
+        if (safeToRelease) {
+            amy_event off = amy_default_event();
+            off.synth = synthChannelForTrack(track);
+            off.midi_note = static_cast<uint8_t>(_previewNote[track]);
+            off.velocity = 0.0f;
+            amy_add_event(&off);
+            if (voicesForTrack(track) == 1) {
+                _monoLastNote[track] = -1;
+            }
+        }
+        _previewNote[track] = -1;
+        _previewRemain[track] = 0;
+    }
+}
+
+void AudioEngine::advancePreviewGates(uint32_t samplesRendered) {
+    for (uint8_t t = 0; t < NUM_MELODIC_TRACKS; ++t) {
+        if (_previewNote[t] >= 0 && _previewRemain[t] > 0) {
+            _previewRemain[t] -= static_cast<int32_t>(samplesRendered);
+            if (_previewRemain[t] <= 0) {
+                releasePreviewNote(t);
+            }
+        }
+    }
+}
+
 /**
  * @brief Executes one command received from Core 1 via `_cmdQueue`.
  *
@@ -673,6 +714,41 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
             amy_add_event(&e);
             break;
         }
+        case CMD_PREVIEW_NOTE: {
+            uint8_t tr = (cmd.paramA < NUM_TRACKS) ? cmd.paramA : 0;
+            if (_tracks[tr].muted) break;
+
+            if (tr < NUM_MELODIC_TRACKS) {
+                // Release any previous audition note immediately so rapid step-entry/transpose never stacks voices
+                releasePreviewNote(tr);
+                if (_trackPortamento[tr] != 0) {
+                    amy_event p = amy_default_event();
+                    p.synth = synthChannelForTrack(tr);
+                    p.portamento_ms = 0;
+                    amy_add_event(&p);
+                    _trackPortamento[tr] = 0;
+                }
+            }
+
+            amy_event e = amy_default_event();
+            e.synth = synthChannelForTrack(tr);
+            e.midi_note = cmd.note;
+            e.velocity = cmd.value;
+            amy_add_event(&e);
+
+            if (tr < NUM_MELODIC_TRACKS) {
+                uint16_t durMs = (cmd.paramB >= 20) ? cmd.paramB : 180;
+                _previewNote[tr] = static_cast<int8_t>(cmd.note);
+                _previewRemain[tr] = static_cast<int32_t>(
+                    (static_cast<uint64_t>(durMs) * AMY_SAMPLE_RATE) / 1000ULL
+                );
+                if (voicesForTrack(tr) == 1) {
+                    _monoLastNote[tr] = static_cast<int8_t>(cmd.note);
+                }
+            }
+            _telemetry.trackPulse[tr] = 255;
+            break;
+        }
         case CMD_ALL_NOTES_OFF: {
             for (uint8_t s : {1, 2, 3, 10}) {
                 amy_event e = amy_default_event();
@@ -685,6 +761,8 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
                 _monoLastNote[t] = -1;
                 _seqGateRemain[t] = 0;
                 _seqSlideFromPrev[t] = false;
+                _previewNote[t] = -1;
+                _previewRemain[t] = 0;
             }
             break;
         }
@@ -833,6 +911,7 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
                 // Immediately silence a melodic track if muted mid-note
                 if (cmd.paramA < NUM_MELODIC_TRACKS && _tracks[cmd.paramA].muted) {
                     releaseSeqNote(cmd.paramA);
+                    releasePreviewNote(cmd.paramA);
                 }
             }
             break;
@@ -1323,6 +1402,8 @@ void AudioEngine::audioTaskLoop() {
         }
 
         // 3. Advance block-quantized 4-track sequencer (with swing, gates, and Grove G1 sync)
+        //    and SEQ audition preview auto-release timers (active even when transport is stopped)
+        advancePreviewGates(AMY_BLOCK_SIZE);
         advanceSequencer(AMY_BLOCK_SIZE);
 
         // 4. Render one 128-sample stereo AMY block on dedicated Core 0.
