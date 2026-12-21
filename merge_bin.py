@@ -12,17 +12,18 @@ def merge_bin_action(source, target, env):
         "$ESP32_APP_OFFSET", firmware_bin
     ]
     merged_path = env.subst(merged_bin)
-    env.Execute(" ".join([
+    rc = env.Execute(" ".join([
         '"$PYTHONEXE"', '"$OBJCOPY"',
         "--chip", board_config.get("build.mcu", "esp32s3"),
         "merge-bin", "-o", merged_bin,
-        "--flash-mode", board_config.get("build.flash_mode", "dio"),
-        "--flash-freq", "${__get_board_f_flash(__env__)}",
+        "--flash-mode", "${__get_board_flash_mode(__env__)}",
+        "--flash-freq", "${__get_board_f_image(__env__)}",
         "--flash-size", board_config.get("upload.flash_size", "8MB"),
         *flash_images,
     ]))
-    if os.path.exists(merged_path):
-        shutil.copyfile(merged_path, root_bin)
-        print(f"Copied M5Launcher binary -> {root_bin}")
+    if rc != 0 or not os.path.exists(merged_path):
+        env.Exit(rc or 1)
+    shutil.copyfile(merged_path, root_bin)
+    print(f"Copied merged binary (M5Burner + M5Launcher) -> {root_bin}")
 
 env.AddPostAction(firmware_bin, merge_bin_action)
