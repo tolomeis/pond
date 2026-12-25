@@ -15,10 +15,12 @@
 #pragma once
 
 #include "daw_types.h"
+#include "spsc_queue.h"
+#ifndef POND_PLATFORM_LINUX
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
-#include <freertos/queue.h>
 #include <freertos/task.h>
+#endif
 #include <atomic>
 
 
@@ -34,12 +36,14 @@ namespace pond {
 class AudioEngine {
 public:
     /**
-     * @brief Copies initial DAW state, configures I2S speaker hardware, creates the
-     *        FreeRTOS command queue, and spawns the `PondAudio` task on Core 0.
+     * @brief Copies initial DAW state, configures audio hardware, and starts the audio engine.
      * @param initialState Snapshot of tracks, pattern, BPM, swing, volume, and output mode.
-     * @return true if the queue and Core 0 task were created successfully.
+     * @return true if the audio backend started successfully.
      */
     bool begin(const DawState& initialState);
+
+    /** @brief Cleanly stops the audio stream and AMY engine (used on desktop exit). */
+    void end();
 
     // -------------------------------------------------------------------------
     // Thread-safe Core 1 -> Core 0 command helpers (non-blocking queue sends)
@@ -137,6 +141,7 @@ public:
     const AudioTelemetry& telemetry() const { return _telemetry; }
 
 private:
+#ifndef POND_PLATFORM_LINUX
     /** @brief Static FreeRTOS task trampoline that casts `arg` back to `AudioEngine*`. */
     static void audioTaskEntry(void* arg);
 
@@ -149,8 +154,18 @@ private:
     /** @brief Infinite Core 0 audio loop: drain commands -> step sequencer -> render AMY -> push I2S. */
     void audioTaskLoop();
 
-    /** @brief Configures the Cardputer ADV's ES8311 mono DAC + I2S1 DMA stream (pinned to Core 1). */
+    /** @brief Configures the Cardputer ADV's ES8311 mono DAC + I2S1 DMA stream (pinned to Core 0). */
     void configureSpeaker();
+#else
+    /** @brief Pulls stereo int16 PCM blocks for the Linux `miniaudio` callback thread. */
+    void renderStereoFrames(int16_t* outStereo, uint32_t frameCount);
+
+    /** @brief Static `miniaudio` data callback trampoline. */
+    static void linuxAudioCallback(void* pDevice, void* pOutput, const void* pInput, uint32_t frameCount);
+#endif
+
+    /** @brief Shared per-block DSP step: drains commands, ticks sequencer, renders 1 AMY block, updates telemetry. */
+    int16_t* renderOneBlock();
 
     /** @brief Stops pending sync timers, drives Grove G1 LOW, and clears telemetry pulse state. */
     void clearSyncPulse();
@@ -238,11 +253,17 @@ private:
     static constexpr uint64_t SYNC_AUDIO_LATENCY_US = 12000ULL; ///< Delays rising edge to match heard audio.
     static constexpr uint64_t SYNC_PULSE_WIDTH_US   = 2500ULL;  ///< Exact 2.50 ms trigger width (zero jitter).
 
-    QueueHandle_t _cmdQueue = nullptr;     ///< FreeRTOS FIFO queue carrying `AudioCmd` from Core 1 -> Core 0.
-    TaskHandle_t _taskHandle = nullptr;    ///< Handle to the pinned Core 0 `PondAudio` FreeRTOS task.
+    SpscQueue<AudioCmd, 128> _cmdQueue;    ///< Wait-free SPSC queue carrying `AudioCmd` from UI -> Audio.
+    bool _initialized = false;             ///< True once `begin()` has initialized the engine.
+#ifndef POND_PLATFORM_LINUX
+    TaskHandle_t _taskHandle = nullptr;    ///< Handle to the pinned `PondAudio` FreeRTOS task.
     esp_timer_handle_t _syncRiseTimer = nullptr; ///< Delays G1 rising edge by `SYNC_AUDIO_LATENCY_US`.
     esp_timer_handle_t _syncFallTimer = nullptr; ///< Ends G1 pulse exactly `SYNC_PULSE_WIDTH_US` later.
-    AudioTelemetry _telemetry = {};        ///< Shared volatile telemetry written by Core 0, read by Core 1.
+#else
+    void* _maDevice = nullptr;             ///< Heap-allocated `ma_device*` for Linux audio playback.
+    uint8_t _syncPulseBlocksLeft = 0;      ///< Visual PO-SYNC pulse hold on desktop telemetry.
+#endif
+    AudioTelemetry _telemetry = {};        ///< Shared volatile telemetry written by Audio, read by UI.
 
     // Core 0 owned playback state (mutated exclusively inside PondAudio task)
     TrackConfig _tracks[NUM_TRACKS];       ///< Core 0 mirror of each track's engine, patch, mute, and volume.
@@ -275,13 +296,20 @@ private:
     uint16_t _recSkipMelodic[NUM_MELODIC_TRACKS] = {0, 0, 0};  ///< Bit `step` skips melodic track `t` once.
     uint8_t _recSkipDrum[NUM_STEPS] = {0};                     ///< Bit `lane` skips drum lane on `step` once.
 
+    static constexpr size_t MAX_BLOCK_SAMPLES = 256; ///< Frame capacity (128 frames used at BLOCK_SIZE_BITS=7).
+#ifndef POND_PLATFORM_LINUX
     // Triple-buffered mono PCM ring for zero-race handoff to M5Speaker.
     // M5Speaker.playRaw() queues a pointer to our buffer asynchronously (up to 2 queued buffers),
     // so using 3 rotating slots ensures Core 0 never overwrites a buffer while I2S DMA is still reading it.
     static constexpr size_t RING_SLOTS = 3;
-    static constexpr size_t MAX_BLOCK_SAMPLES = 256; ///< Mono capacity (128 frames used at BLOCK_SIZE_BITS=7).
     int16_t _audioRing[RING_SLOTS][MAX_BLOCK_SAMPLES] = {};
     size_t _ringWriteIdx = 0;            ///< Next ring slot index (cycles 0 -> 1 -> 2 -> 0).
+#else
+    // Stereo leftover buffer when Linux audio daemon asks for non-multiple-of-128 frame counts
+    int16_t _linuxLeftover[MAX_BLOCK_SAMPLES * 2] = {};
+    size_t _linuxLeftoverOffset = 0;
+    size_t _linuxLeftoverCount  = 0;
+#endif
 };
 
 } // namespace pond

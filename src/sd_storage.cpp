@@ -1,13 +1,21 @@
 /**
  * @file sd_storage.cpp
- * @brief Versioned binary `.pnd` project Save/Load/List implementation over ESP32 `SD.h`.
+ * @brief Versioned binary `.pnd` project Save/Load/List implementation (ESP32 `SD.h` & Linux POSIX).
  */
 
 #include "sd_storage.h"
 #include "daw_actions.h"
 
+#ifdef POND_PLATFORM_LINUX
+#include <dirent.h>
+#include <errno.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#else
 #include <SD.h>
 #include <SPI.h>
+#endif
 #include <ctype.h>
 #include <stdio.h>
 #include <string.h>
@@ -42,7 +50,52 @@ struct PondProjectFile {
 };
 
 bool gSdReady = false;
+#ifndef POND_PLATFORM_LINUX
 bool gSpiStarted = false;
+#else
+char gBaseDir[512] = {0};
+
+bool ensureDirRecursive(const char* path) {
+    char tmp[512];
+    snprintf(tmp, sizeof(tmp), "%s", path);
+    size_t len = strlen(tmp);
+    if (len == 0) return false;
+    if (tmp[len - 1] == '/') tmp[len - 1] = '\0';
+    for (char* p = tmp + 1; *p; ++p) {
+        if (*p == '/') {
+            *p = '\0';
+            mkdir(tmp, 0755);
+            *p = '/';
+        }
+    }
+    if (mkdir(tmp, 0755) == 0 || errno == EEXIST) {
+        struct stat st;
+        return (stat(tmp, &st) == 0 && S_ISDIR(st.st_mode));
+    }
+    return false;
+}
+
+const char* linuxProjectsDir() {
+    if (gBaseDir[0] != '\0') return gBaseDir;
+    const char* envDir = getenv("POND_PROJECTS_DIR");
+    if (envDir && envDir[0] != '\0') {
+        snprintf(gBaseDir, sizeof(gBaseDir), "%s", envDir);
+        return gBaseDir;
+    }
+    const char* xdg = getenv("XDG_DATA_HOME");
+    if (xdg && xdg[0] != '\0') {
+        snprintf(gBaseDir, sizeof(gBaseDir), "%s/pond", xdg);
+        return gBaseDir;
+    }
+    const char* home = getenv("HOME");
+    if (home && home[0] != '\0') {
+        snprintf(gBaseDir, sizeof(gBaseDir), "%s/.local/share/pond", home);
+        return gBaseDir;
+    }
+    snprintf(gBaseDir, sizeof(gBaseDir), "./pond_projects");
+    return gBaseDir;
+}
+#endif
 
 bool buildProjectPath(const char* name, char* outPath, size_t outSize, char* outClean = nullptr, size_t cleanSize = 0) {
     char clean[MAX_PROJ_NAME];
@@ -52,7 +105,11 @@ bool buildProjectPath(const char* name, char* outPath, size_t outSize, char* out
     if (outClean && cleanSize > 0) {
         snprintf(outClean, cleanSize, "%s", clean);
     }
+#ifdef POND_PLATFORM_LINUX
+    int n = snprintf(outPath, outSize, "%s/%s.pnd", linuxProjectsDir(), clean);
+#else
     int n = snprintf(outPath, outSize, "%s/%s.pnd", Pond_SD_DIR, clean);
+#endif
     return (n > 0 && static_cast<size_t>(n) < outSize);
 }
 
@@ -67,6 +124,10 @@ bool hasPndExtension(const char* fname, size_t len) {
 } // namespace
 
 bool initSd() {
+#ifdef POND_PLATFORM_LINUX
+    gSdReady = ensureDirRecursive(linuxProjectsDir());
+    return gSdReady;
+#else
     if (gSdReady) {
         SD.end();
         gSdReady = false;
@@ -97,6 +158,7 @@ bool initSd() {
 
     gSdReady = true;
     return true;
+#endif
 }
 
 bool isSdReady() {
@@ -121,7 +183,11 @@ bool sanitizeProjectName(const char* raw, char* out, size_t outSize) {
 bool saveProject(const DawState& state, const char* name) {
     if (!gSdReady && !initSd()) return false;
 
+#ifdef POND_PLATFORM_LINUX
+    char path[600];
+#else
     char path[48];
+#endif
     if (!buildProjectPath(name, path, sizeof(path))) return false;
 
     // Static buffer keeps the ~1.7 KB struct off Core 1's stack
@@ -144,6 +210,14 @@ bool saveProject(const DawState& state, const char* name) {
     }
     proj.editBank = state.editBank;
 
+#ifdef POND_PLATFORM_LINUX
+    FILE* f = fopen(path, "wb");
+    if (!f) return false;
+    size_t written = fwrite(&proj, 1, sizeof(proj), f);
+    fflush(f);
+    fclose(f);
+    return (written == sizeof(proj));
+#else
     File f = SD.open(path, FILE_WRITE);
     if (!f) {
         gSdReady = false;
@@ -154,15 +228,31 @@ bool saveProject(const DawState& state, const char* name) {
     f.flush();
     f.close();
     return (written == sizeof(proj));
+#endif
 }
 
 bool loadProject(DawState& state, AudioEngine& audio, const char* name) {
     if (!gSdReady && !initSd()) return false;
 
+#ifdef POND_PLATFORM_LINUX
+    char path[600];
+#else
     char path[48];
+#endif
     char cleanName[MAX_PROJ_NAME];
     if (!buildProjectPath(name, path, sizeof(path), cleanName, sizeof(cleanName))) return false;
 
+    static PondProjectFile proj;
+#ifdef POND_PLATFORM_LINUX
+    struct stat st;
+    if (stat(path, &st) != 0 || static_cast<size_t>(st.st_size) != sizeof(PondProjectFile)) {
+        return false;
+    }
+    FILE* f = fopen(path, "rb");
+    if (!f) return false;
+    size_t got = fread(&proj, 1, sizeof(proj), f);
+    fclose(f);
+#else
     File f = SD.open(path, FILE_READ);
     if (!f) return false;
 
@@ -171,9 +261,9 @@ bool loadProject(DawState& state, AudioEngine& audio, const char* name) {
         return false;
     }
 
-    static PondProjectFile proj;
     size_t got = f.read(reinterpret_cast<uint8_t*>(&proj), sizeof(proj));
     f.close();
+#endif
 
     if (got != sizeof(proj)) return false;
     if (proj.magic[0] != 'P' || proj.magic[1] != 'O' ||
@@ -259,13 +349,35 @@ int listProjects(char outNames[][MAX_PROJ_NAME], int maxCount) {
     if (!outNames || maxCount <= 0) return 0;
     if (!gSdReady && !initSd()) return 0;
 
+    int count = 0;
+#ifdef POND_PLATFORM_LINUX
+    DIR* dir = opendir(linuxProjectsDir());
+    if (!dir) return 0;
+    struct dirent* ent = nullptr;
+    while (count < maxCount && (ent = readdir(dir)) != nullptr) {
+        const char* base = ent->d_name;
+        if (!base || base[0] == '.') continue;
+        size_t len = strlen(base);
+        if (!hasPndExtension(base, len)) continue;
+        char full[600];
+        snprintf(full, sizeof(full), "%s/%s", linuxProjectsDir(), base);
+        struct stat st;
+        if (stat(full, &st) == 0 && S_ISREG(st.st_mode)) {
+            size_t stemLen = len - 4;
+            if (stemLen >= MAX_PROJ_NAME) stemLen = MAX_PROJ_NAME - 1;
+            memcpy(outNames[count], base, stemLen);
+            outNames[count][stemLen] = '\0';
+            ++count;
+        }
+    }
+    closedir(dir);
+#else
     File dir = SD.open(Pond_SD_DIR);
     if (!dir || !dir.isDirectory()) {
         if (dir) dir.close();
         return 0;
     }
 
-    int count = 0;
     while (count < maxCount) {
         File entry = dir.openNextFile();
         if (!entry) break;
@@ -289,6 +401,7 @@ int listProjects(char outNames[][MAX_PROJ_NAME], int maxCount) {
         entry.close();
     }
     dir.close();
+#endif
 
     // Simple insertion sort so the file browser is always cleanly alphabetical
     for (int i = 1; i < count; ++i) {
@@ -307,9 +420,15 @@ int listProjects(char outNames[][MAX_PROJ_NAME], int maxCount) {
 
 bool deleteProject(const char* name) {
     if (!gSdReady && !initSd()) return false;
+#ifdef POND_PLATFORM_LINUX
+    char path[600];
+    if (!buildProjectPath(name, path, sizeof(path))) return false;
+    return (unlink(path) == 0);
+#else
     char path[48];
     if (!buildProjectPath(name, path, sizeof(path))) return false;
     return SD.remove(path);
+#endif
 }
 
 } // namespace storage

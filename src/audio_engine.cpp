@@ -18,9 +18,25 @@
  */
 
 #include "audio_engine.h"
+#include "platform_hal.h"
 
+#ifdef POND_PLATFORM_LINUX
+extern "C" {
+#include "amy.h"
+}
+// Match AMY's `libminiaudio-audio.c` feature macros (implementation is compiled once there)
+#define MA_NO_FLAC
+#define MA_NO_MP3
+#define MA_NO_RESOURCE_MANAGER
+#define MA_NO_NODE_GRAPH
+#define MA_NO_ENGINE
+#define MA_NO_GENERATION
+#include "miniaudio.h"
+#include <stdio.h>
+#else
 #include <M5Cardputer.h>
 #include <AMY-Arduino.h>
+#endif
 #include <math.h>
 #include <string.h>
 
@@ -55,6 +71,7 @@ static const float DRUM_BASE_VEL[NUM_DRUM_LANES] = {
     0.55f  // MA - Maracas / Shaker
 };
 
+#ifndef POND_PLATFORM_LINUX
 /**
  * @brief Configures the Cardputer ADV's ES8311 mono DAC & I2S1 DMA stream.
  *
@@ -111,26 +128,28 @@ void AudioEngine::syncFallCb(void* arg) {
     digitalWrite(PO_SYNC_GPIO_PIN, LOW);
     self->_telemetry.syncPulseHigh = false;
 }
+#endif // !POND_PLATFORM_LINUX
 
 void AudioEngine::clearSyncPulse() {
+#ifndef POND_PLATFORM_LINUX
     if (_syncRiseTimer) esp_timer_stop(_syncRiseTimer);
     if (_syncFallTimer) esp_timer_stop(_syncFallTimer);
     _telemetry.syncPulseHigh = false;
     digitalWrite(PO_SYNC_GPIO_PIN, LOW);
+#else
+    _syncPulseBlocksLeft = 0;
+    _telemetry.syncPulseHigh = false;
+#endif
 }
 
 /**
- * @brief Initializes Core 0 audio engine state and starts the pinned `PondAudio` FreeRTOS task.
- *
- * Must be called once during `setup()` (on Core 1) after `M5Cardputer.begin()` and after
- * `DawState` has been populated with the default tracks and demo pattern.
+ * @brief Initializes audio engine state and starts the platform audio thread/callback.
  */
 bool AudioEngine::begin(const DawState& initialState) {
-    // Snapshot initial UI state into Core 0's private working copy
+    // Snapshot initial UI state into the audio engine's private working copy
     for (int t = 0; t < NUM_TRACKS; ++t) {
         _tracks[t] = initialState.tracks[t];
     }
-    // _pattern = initialState.pattern;
     _patternBankPtr.store(&initialState.patterns[initialState.patternIdx], std::memory_order_release);
     _queuedPattern.store(initialState.queuedPattern, std::memory_order_release);
     _loopSingle.store(initialState.loopSinglePattern, std::memory_order_release);
@@ -142,6 +161,11 @@ bool AudioEngine::begin(const DawState& initialState) {
     _masterVol = initialState.masterVol;
     _syncMode = initialState.syncMode;
 
+    _cmdQueue.clear();
+    _telemetry.blockUs = (uint32_t)((1000000ULL * AMY_BLOCK_SIZE) / AMY_SAMPLE_RATE);
+    _telemetry.bootStage = 0;
+
+#ifndef POND_PLATFORM_LINUX
     // Configure Grove Port A G1 as low-idle digital PO-SYNC trigger output + hardware timers
     pinMode(PO_SYNC_GPIO_PIN, OUTPUT);
     digitalWrite(PO_SYNC_GPIO_PIN, LOW);
@@ -159,18 +183,7 @@ bool AudioEngine::begin(const DawState& initialState) {
     esp_timer_create(&fallArgs, &_syncFallTimer);
 
     configureSpeaker();
-
-    // Budget per audio block in microseconds: (128 / 44100) * 1e6 = 2902 us.
-    // The GUI compares `_telemetry.renderUs` against this to display CPU load %.
-    _telemetry.blockUs = (uint32_t)((1000000ULL * AMY_BLOCK_SIZE) / AMY_SAMPLE_RATE);
-    _telemetry.bootStage = 0;
-
-    // Create a 96-entry non-blocking FreeRTOS FIFO queue for Core 1 -> Core 0 commands.
-    // 96 slots easily absorbs bursts like clearing/loading a full 16-step pattern or chords.
-    _cmdQueue = xQueueCreate(96, sizeof(AudioCmd));
-    if (!_cmdQueue) {
-        return false;
-    }
+    _initialized = true;
 
     // Pin dedicated AMY audio + sequencer task exclusively to Core 1:
     //   - Stack: 20480 bytes (20 KB) — AMY's init & patch parser need generous stack headroom
@@ -187,7 +200,59 @@ bool AudioEngine::begin(const DawState& initialState) {
         &_taskHandle,
         1
     );
-    return ok == pdPASS;
+    if (ok != pdPASS) {
+        _initialized = false;
+        return false;
+    }
+    return true;
+#else
+    _linuxLeftoverOffset = 0;
+    _linuxLeftoverCount = 0;
+    initAmy();
+
+    auto* dev = new ma_device{};
+    ma_device_config devCfg = ma_device_config_init(ma_device_type_playback);
+    devCfg.playback.format   = ma_format_s16;
+    devCfg.playback.channels = 2; // Full stereo on Linux Desktop & Cardputer Zero
+    devCfg.sampleRate        = AMY_SAMPLE_RATE;
+    devCfg.periodSizeInFrames = AMY_BLOCK_SIZE;
+    devCfg.periods           = 3;
+    devCfg.dataCallback      = reinterpret_cast<ma_device_data_proc>(&AudioEngine::linuxAudioCallback);
+    devCfg.pUserData         = this;
+
+    if (ma_device_init(nullptr, &devCfg, dev) != MA_SUCCESS) {
+        fprintf(stderr, "[Pond] miniaudio: failed to initialize playback device\n");
+        delete dev;
+        return false;
+    }
+    _maDevice = dev;
+    _initialized = true;
+
+    if (ma_device_start(dev) != MA_SUCCESS) {
+        fprintf(stderr, "[Pond] miniaudio: failed to start playback device\n");
+        ma_device_uninit(dev);
+        delete dev;
+        _maDevice = nullptr;
+        _initialized = false;
+        return false;
+    }
+    return true;
+#endif
+}
+
+void AudioEngine::end() {
+#ifdef POND_PLATFORM_LINUX
+    if (_maDevice) {
+        auto* dev = static_cast<ma_device*>(_maDevice);
+        ma_device_uninit(dev);
+        delete dev;
+        _maDevice = nullptr;
+    }
+    if (_initialized) {
+        amy_stop();
+        _initialized = false;
+    }
+#endif
 }
 
 void AudioEngine::setPatternBank(const PatternBank* pat) {
@@ -211,8 +276,8 @@ void AudioEngine::setLoopSingle(bool loop) {
  * @return true if enqueued, false if the queue was full or not yet initialized.
  */
 bool AudioEngine::sendCmd(const AudioCmd& cmd) {
-    if (!_cmdQueue) return false;
-    return xQueueSend(_cmdQueue, &cmd, 0) == pdTRUE;
+    if (!_initialized) return false;
+    return _cmdQueue.push(cmd);
 }
 
 void AudioEngine::noteOn(uint8_t track, uint8_t note, float velocity) {
@@ -366,6 +431,7 @@ void AudioEngine::setSynthParam(uint8_t track, SynthParam param, float value) {
 // Core 0 internal methods (ONLY ever executed inside the `PondAudio` task)
 // =============================================================================
 
+#ifndef POND_PLATFORM_LINUX
 /**
  * @brief FreeRTOS C-style task entry trampoline.
  *
@@ -376,6 +442,7 @@ void AudioEngine::setSynthParam(uint8_t track, SynthParam param, float value) {
 void AudioEngine::audioTaskEntry(void* arg) {
     static_cast<AudioEngine*>(arg)->audioTaskLoop();
 }
+#endif
 
 /**
  * @brief Maps Pond's 0-based track index to AMY's 1-based MIDI/synth channel.
@@ -536,8 +603,13 @@ void AudioEngine::initAmy() {
     cfg.features.echo = 0;
     cfg.features.custom = 0;
     cfg.features.partials = 1; // Needed for patch 256 (2v Grand)
+#ifndef POND_PLATFORM_LINUX
     // Split osc rendering across both cores (this task on Core 1 + AMY's helper on Core 0)
     cfg.platform.multicore = 1;
+#else
+    // Desktop / Linux renders single-threaded inside the real-time miniaudio callback
+    cfg.platform.multicore = 0;
+#endif
     cfg.platform.multithread = 0;
     // 32 drums + 8 bass + 16 keys + 44 lead = 100 oscs max -> 120 gives clean headroom
     cfg.max_buses = 2;
@@ -606,7 +678,7 @@ void AudioEngine::initAmy() {
         amy_add_event(&e);
     }
 
-    _telemetry.freeHeapBytes = ESP.getFreeHeap();
+    _telemetry.freeHeapBytes = platform::freeHeapBytes();
     _telemetry.bootStage = 3;
 }
 
@@ -1160,12 +1232,19 @@ void AudioEngine::triggerStep(uint8_t step) {
     // -------------------------------------------------------------------------
     // Grove G1 PO-SYNC Trigger (Pocket Operator / Korg Volca 2 PPQN standard)
     // -------------------------------------------------------------------------
+#ifndef POND_PLATFORM_LINUX
     // Delayed by `SYNC_AUDIO_LATENCY_US` (~12 ms) via hardware `esp_timer` to line up with the
     // speaker/jack DMA audio, then held HIGH for an exact jitter-free `2.50 ms`.
     if ((_syncMode == SYNC_PO_G1) && ((step & 1) == 0) && _syncRiseTimer) {
         esp_timer_stop(_syncRiseTimer);
         esp_timer_start_once(_syncRiseTimer, SYNC_AUDIO_LATENCY_US);
     }
+#else
+    if ((_syncMode == SYNC_PO_G1) && ((step & 1) == 0)) {
+        _syncPulseBlocksLeft = 6; // ~17 ms visual flash for the top-bar 'P' indicator on desktop
+        _telemetry.syncPulseHigh = true;
+    }
+#endif
 }
 
 /**
@@ -1362,17 +1441,90 @@ void AudioEngine::applyTrackFilter(uint8_t track) {
     amy_add_event(&e);
 }
 
+int16_t* AudioEngine::renderOneBlock() {
+    // 1. Drain all queued commands from the UI thread immediately
+    AudioCmd cmd;
+    while (_cmdQueue.pop(cmd)) {
+        applyCmd(cmd);
+    }
+
+#ifdef POND_PLATFORM_LINUX
+    if (_syncPulseBlocksLeft > 0) {
+        if (--_syncPulseBlocksLeft == 0) {
+            _telemetry.syncPulseHigh = false;
+        }
+    }
+#endif
+
+    // 2. Advance block-quantized 4-track sequencer (with swing, gates, and sync)
+    //    and SEQ audition preview auto-release timers (active even when transport is stopped)
+    advancePreviewGates(AMY_BLOCK_SIZE);
+    advanceSequencer(AMY_BLOCK_SIZE);
+
+    // 3. Render one 128-sample stereo AMY block and measure DSP time (`renderUs`).
+    //    On ESP32 `amy_update()` runs AMY's dual-core render helper; on Linux `amy_update()`
+    //    spins waiting on AMY's internal miniaudio thread, so we call `amy_simple_fill_buffer()`
+    //    directly from our own real-time miniaudio callback!
+    uint32_t t0 = platform::nowUs();
+#ifdef POND_PLATFORM_LINUX
+    int16_t* rendered = amy_simple_fill_buffer();
+#else
+    int16_t* rendered = amy_update();
+#endif
+    uint32_t dt = platform::nowUs() - t0;
+
+    // Snapshot any newly-loaded patch's factory osc 0 filter now that its deltas have settled
+    for (uint8_t t = 0; t < NUM_MELODIC_TRACKS; ++t) {
+        if (_pendingFilterSnapshot[t]) {
+            snapshotFactoryFilter(t);
+        }
+    }
+
+    // Peak-hold with smooth exponential decay for readable DSP CPU load on GUI:
+    // spikes jump up instantly, then decay smoothly (~15/16 per block).
+    uint32_t prevUs = _telemetry.renderUs;
+    _telemetry.renderUs = (dt > prevUs) ? dt : ((prevUs * 15U + dt) / 16U);
+    if (_telemetry.bootStage < 4) _telemetry.bootStage = 4;
+
+    if (!rendered) {
+        return nullptr;
+    }
+
+    // 4. Measure L/R peak levels & decay per-track activity LEDs
+    int32_t maxL = 0;
+    int32_t maxR = 0;
+    for (size_t i = 0; i < AMY_BLOCK_SIZE; ++i) {
+        int32_t l = rendered[i * 2];
+        int32_t r = rendered[i * 2 + 1];
+        int32_t al = l < 0 ? -l : l;
+        int32_t ar = r < 0 ? -r : r;
+        if (al > maxL) maxL = al;
+        if (ar > maxR) maxR = ar;
+    }
+
+    // Convert peak amplitude to [0.0, 1.0] with fast attack + 0.90x exponential release
+    float newL = static_cast<float>(maxL) / 32768.0f;
+    float newR = static_cast<float>(maxR) / 32768.0f;
+    _telemetry.peakL = (newL > _telemetry.peakL) ? newL : (_telemetry.peakL * 0.90f);
+    _telemetry.peakR = (newR > _telemetry.peakR) ? newR : (_telemetry.peakR * 0.90f);
+
+    // Decay per-track GUI activity LEDs (~74 ms fade from 255 -> 0 at 2.9 ms/block)
+    for (int t = 0; t < NUM_TRACKS; ++t) {
+        uint8_t cur = _telemetry.trackPulse[t];
+        _telemetry.trackPulse[t] = (cur > 10) ? (cur - 10) : 0;
+    }
+
+    if (_telemetry.bootStage < 5) {
+        _telemetry.freeHeapBytes = platform::freeHeapBytes();
+        _telemetry.bootStage = 5;
+    }
+
+    return rendered;
+}
+
+#ifndef POND_PLATFORM_LINUX
 /**
- * @brief Main Core 0 infinite audio loop.
- *
- * Every iteration processes one 128-frame (2.902 ms) audio block through 6 stages:
- *   1. Drain all pending Core 1 `AudioCmd` messages.
- *   2. Pace to `M5Speaker`'s 2-slot software queue (yielding 1 FreeRTOS tick when ahead).
- *   3. Advance the 4-track sequencer & gate timers by 128 frames.
- *   4. Render 128 stereo frames of audio with `amy_update()` and measure DSP time (`renderUs`).
- *   5. Route PCM into the triple-buffered ring (`OUT_MONO`, `OUT_STEREO`, or `OUT_PO_SYNC`)
- *      and compute smoothed peak VU levels + track pulse LED decay.
- *   6. Hand the ring slot pointer off to `M5Cardputer.Speaker.playRaw()` for I2S DMA playback.
+ * @brief Main ESP32 audio loop: paces to `M5Speaker`'s 2-slot queue and pushes mono PCM.
  */
 void AudioEngine::audioTaskLoop() {
     initAmy();
@@ -1380,15 +1532,8 @@ void AudioEngine::audioTaskLoop() {
     uint8_t consecutiveBlocks = 0;
 
     while (true) {
-        // 1. Drain all queued commands from Core 1 immediately
-        AudioCmd cmd;
-        while (xQueueReceive(_cmdQueue, &cmd, 0) == pdTRUE) {
-            applyCmd(cmd);
-        }
-
-        // 2. Pace to M5Speaker's 2-slot queue (at 128 samples = ~2.9 ms/block!)
-        // If 2 buffers are already queued for DMA, sleep 1 ms (1 tick) so Core 0's
-        // IDLE0 task can reset the ESP32 task watchdog timer (TWDT) and avoid starvation.
+        // Pace to M5Speaker's 2-slot queue (at 128 samples = ~2.9 ms/block!)
+        // If 2 buffers are already queued for DMA, sleep 1 ms (1 tick) so IDLE can reset TWDT.
         if (M5Cardputer.Speaker.isPlaying(0) >= 2) {
             consecutiveBlocks = 0;
             vTaskDelay(1);
@@ -1401,64 +1546,21 @@ void AudioEngine::audioTaskLoop() {
             vTaskDelay(1);
         }
 
-        // 3. Advance block-quantized 4-track sequencer (with swing, gates, and Grove G1 sync)
-        //    and SEQ audition preview auto-release timers (active even when transport is stopped)
-        advancePreviewGates(AMY_BLOCK_SIZE);
-        advanceSequencer(AMY_BLOCK_SIZE);
-
-        // 4. Render one 128-sample stereo AMY block on dedicated Core 0.
-        // `amy_update()` returns a pointer to AMY's internal interleaved L/R int16 buffer.
-        uint32_t t0 = micros();
-        int16_t* rendered = amy_update();
-        uint32_t dt = micros() - t0;
-
-        // Snapshot any newly-loaded patch's factory osc 0 filter now that its deltas have settled
-        for (uint8_t t = 0; t < NUM_MELODIC_TRACKS; ++t) {
-            if (_pendingFilterSnapshot[t]) {
-                snapshotFactoryFilter(t);
-            }
-        }
-
-        // Peak-hold with smooth exponential decay for readable DSP CPU load on GUI:
-        // spikes jump up instantly, then decay smoothly (~15/16 per block).
-        uint32_t prevUs = _telemetry.renderUs;
-        _telemetry.renderUs = (dt > prevUs) ? dt : ((prevUs * 15U + dt) / 16U);
-        if (_telemetry.bootStage < 4) _telemetry.bootStage = 4;
-
+        int16_t* rendered = renderOneBlock();
         if (!rendered) {
             vTaskDelay(1);
             continue;
         }
 
-        // 5. Downmix AMY stereo L+R -> mono for ES8311 single-DAC hardware & measure L/R peaks
+        // Downmix AMY stereo L+R -> mono for ES8311 single-DAC hardware
         int16_t* dst = _audioRing[_ringWriteIdx];
-        int32_t maxL = 0;
-        int32_t maxR = 0;
-
         for (size_t i = 0; i < AMY_BLOCK_SIZE; ++i) {
-            int32_t l = rendered[i * 2];
-            int32_t r = rendered[i * 2 + 1];
-            int32_t m = (l + r) >> 1; // int32_t sum avoids overflow; >> 1 divides cleanly by 2
+            int32_t m = (static_cast<int32_t>(rendered[i * 2]) +
+                         static_cast<int32_t>(rendered[i * 2 + 1])) >> 1;
             dst[i] = static_cast<int16_t>(m);
-            int32_t al = l < 0 ? -l : l;
-            int32_t ar = r < 0 ? -r : r;
-            if (al > maxL) maxL = al;
-            if (ar > maxR) maxR = ar;
         }
 
-        // Convert peak amplitude to [0.0, 1.0] with fast attack + 0.90x exponential release
-        float newL = static_cast<float>(maxL) / 32768.0f;
-        float newR = static_cast<float>(maxR) / 32768.0f;
-        _telemetry.peakL = (newL > _telemetry.peakL) ? newL : (_telemetry.peakL * 0.90f);
-        _telemetry.peakR = (newR > _telemetry.peakR) ? newR : (_telemetry.peakR * 0.90f);
-
-        // Decay per-track GUI activity LEDs (~74 ms fade from 255 -> 0 at 2.9 ms/block)
-        for (int t = 0; t < NUM_TRACKS; ++t) {
-            uint8_t cur = _telemetry.trackPulse[t];
-            _telemetry.trackPulse[t] = (cur > 10) ? (cur - 10) : 0;
-        }
-
-        // 6. Queue mono block to M5Speaker (128 int16 samples = 256 bytes)
+        // Queue mono block to M5Speaker (128 int16 samples = 256 bytes)
         M5Cardputer.Speaker.playRaw(
             dst,
             AMY_BLOCK_SIZE,
@@ -1469,15 +1571,63 @@ void AudioEngine::audioTaskLoop() {
             false
         );
 
-        // Record post-first-block free heap once audio pipeline is fully warmed up
-        if (_telemetry.bootStage < 5) {
-            _telemetry.freeHeapBytes = ESP.getFreeHeap();
-            _telemetry.bootStage = 5;
-        }
-
         // Advance to next ring buffer slot (0 -> 1 -> 2 -> 0)
         _ringWriteIdx = (_ringWriteIdx + 1) % RING_SLOTS;
     }
 }
+#else
+void AudioEngine::renderStereoFrames(int16_t* outStereo, uint32_t frameCount) {
+    uint32_t produced = 0;
+
+    // 1. Flush any leftover stereo frames from the previous 128-frame AMY block
+    if (_linuxLeftoverCount > 0) {
+        uint32_t take = (_linuxLeftoverCount < frameCount)
+            ? static_cast<uint32_t>(_linuxLeftoverCount)
+            : frameCount;
+        memcpy(outStereo,
+               _linuxLeftover + _linuxLeftoverOffset * 2U,
+               static_cast<size_t>(take) * 2U * sizeof(int16_t));
+        _linuxLeftoverOffset += take;
+        _linuxLeftoverCount -= take;
+        produced += take;
+    }
+
+    // 2. Render fresh AMY_BLOCK_SIZE (128-frame) stereo blocks until request is filled
+    while (produced < frameCount) {
+        int16_t* rendered = renderOneBlock();
+        uint32_t remain = frameCount - produced;
+        if (!rendered) {
+            memset(outStereo + produced * 2U, 0, static_cast<size_t>(remain) * 2U * sizeof(int16_t));
+            return;
+        }
+
+        if (remain >= AMY_BLOCK_SIZE) {
+            memcpy(outStereo + produced * 2U,
+                   rendered,
+                   static_cast<size_t>(AMY_BLOCK_SIZE) * 2U * sizeof(int16_t));
+            produced += AMY_BLOCK_SIZE;
+        } else {
+            memcpy(outStereo + produced * 2U,
+                   rendered,
+                   static_cast<size_t>(remain) * 2U * sizeof(int16_t));
+            size_t leftover = AMY_BLOCK_SIZE - remain;
+            memcpy(_linuxLeftover,
+                   rendered + remain * 2U,
+                   leftover * 2U * sizeof(int16_t));
+            _linuxLeftoverOffset = 0;
+            _linuxLeftoverCount = leftover;
+            produced += remain;
+        }
+    }
+}
+
+void AudioEngine::linuxAudioCallback(void* pDevice, void* pOutput, const void* /*pInput*/, uint32_t frameCount) {
+    auto* dev = static_cast<ma_device*>(pDevice);
+    auto* self = static_cast<AudioEngine*>(dev->pUserData);
+    auto* out = static_cast<int16_t*>(pOutput);
+    if (!self || !out) return;
+    self->renderStereoFrames(out, frameCount);
+}
+#endif
 
 } // namespace pond
