@@ -85,7 +85,7 @@ void drumOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
     }
 }
 
-void drumOnDraw(M5Canvas& canvas, const UiPalette& pal,
+void drumOnDraw(PondCanvas& canvas, const UiPalette& pal,
                 const DawState& state, const AudioTelemetry& tel) {
     char hdr[48];
     uint8_t bit = static_cast<uint8_t>(1U << state.drumLane);

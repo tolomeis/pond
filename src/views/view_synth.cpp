@@ -198,7 +198,7 @@ void synthOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
     }
 }
 
-void synthOnDraw(M5Canvas& canvas, const UiPalette& pal,
+void synthOnDraw(PondCanvas& canvas, const UiPalette& pal,
                  const DawState& state, const AudioTelemetry& tel) {
     const uint8_t trIdx = (state.activeTrack < NUM_MELODIC_TRACKS) ? state.activeTrack : 0;
     const TrackConfig& tr = state.tracks[trIdx];

@@ -72,7 +72,7 @@ void mixOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
     if (in.keyPressed(']')) actions::adjustSwing(state, audio, +2);
 }
 
-void mixOnDraw(M5Canvas& canvas, const UiPalette& pal,
+void mixOnDraw(PondCanvas& canvas, const UiPalette& pal,
                const DawState& state, const AudioTelemetry& tel) {
     int stripW = 55, gap = 4, startX = 4;
 

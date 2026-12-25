@@ -5,8 +5,8 @@
 
 #include "daw_actions.h"
 #include "patch_names.h"
+#include "platform_hal.h"
 
-#include <Arduino.h>
 #include <stdio.h>
 
 namespace pond {
@@ -14,7 +14,7 @@ namespace actions {
 
 void showToast(DawState& state, const char* msg, uint32_t durationMs) {
     snprintf(state.toastText, sizeof(state.toastText), "%s", msg);
-    state.toastUntilMs = millis() + durationMs;
+    state.toastUntilMs = platform::nowMs() + durationMs;
     state.dirty = true;
 }
 

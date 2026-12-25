@@ -8,7 +8,7 @@
  *   1. Add an entry to `enum ViewMode` in `include/daw_types.h` (before `VIEW_COUNT`).
  *   2. Create `src/views/view_<name>.cpp` implementing:
  *        void <name>OnInput(DawState& state, AudioEngine& audio, const InputFrame& in);
- *        void <name>OnDraw(M5Canvas& canvas, const UiPalette& pal,
+ *        void <name>OnDraw(PondCanvas& canvas, const UiPalette& pal,
  *                          const DawState& state, const AudioTelemetry& tel);
  *   3. Declare them below and add ONE row to `kViews[]` in `src/views/view_registry.cpp`
  *      with its tab label, full name, 4 help lines, and `animCenter` flag.
@@ -20,8 +20,8 @@
 #include "audio_engine.h"
 #include "daw_types.h"
 #include "input_frame.h"
+#include "pond_canvas.h"
 #include "ui_theme.h"
-#include <M5Cardputer.h>
 
 namespace pond {
 
@@ -35,7 +35,7 @@ struct ViewDef {
     const char* helpLines[4]; ///< 4 compact hotkey help lines shown in the `` ` `` Help overlay
     bool animCenter;          ///< True if center workspace shows live ~12 FPS meters/telemetry
     void (*onInput)(DawState& state, AudioEngine& audio, const InputFrame& in);
-    void (*onDraw)(M5Canvas& canvas, const UiPalette& pal,
+    void (*onDraw)(PondCanvas& canvas, const UiPalette& pal,
                    const DawState& state, const AudioTelemetry& tel);
 };
 
@@ -46,31 +46,31 @@ namespace views {
 
 // Individual view entry points implemented under `src/views/view_*.cpp`
 void playOnInput(DawState& state, AudioEngine& audio, const InputFrame& in);
-void playOnDraw(M5Canvas& canvas, const UiPalette& pal,
+void playOnDraw(PondCanvas& canvas, const UiPalette& pal,
                 const DawState& state, const AudioTelemetry& tel);
 
 void seqOnInput(DawState& state, AudioEngine& audio, const InputFrame& in);
-void seqOnDraw(M5Canvas& canvas, const UiPalette& pal,
+void seqOnDraw(PondCanvas& canvas, const UiPalette& pal,
                const DawState& state, const AudioTelemetry& tel);
 
 void drumOnInput(DawState& state, AudioEngine& audio, const InputFrame& in);
-void drumOnDraw(M5Canvas& canvas, const UiPalette& pal,
+void drumOnDraw(PondCanvas& canvas, const UiPalette& pal,
                 const DawState& state, const AudioTelemetry& tel);
 
 void bankOnInput(DawState& state, AudioEngine& audio, const InputFrame& in);
-void bankOnDraw(M5Canvas& canvas, const UiPalette& pal,
+void bankOnDraw(PondCanvas& canvas, const UiPalette& pal,
                 const DawState& state, const AudioTelemetry& tel);
 
 void synthOnInput(DawState& state, AudioEngine& audio, const InputFrame& in);
-void synthOnDraw(M5Canvas& canvas, const UiPalette& pal,
+void synthOnDraw(PondCanvas& canvas, const UiPalette& pal,
                  const DawState& state, const AudioTelemetry& tel);
 
 void mixOnInput(DawState& state, AudioEngine& audio, const InputFrame& in);
-void mixOnDraw(M5Canvas& canvas, const UiPalette& pal,
+void mixOnDraw(PondCanvas& canvas, const UiPalette& pal,
                const DawState& state, const AudioTelemetry& tel);
 
 void menuOnInput(DawState& state, AudioEngine& audio, const InputFrame& in);
-void menuOnDraw(M5Canvas& canvas, const UiPalette& pal,
+void menuOnDraw(PondCanvas& canvas, const UiPalette& pal,
                 const DawState& state, const AudioTelemetry& tel);
 
 } // namespace views

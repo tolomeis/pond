@@ -125,7 +125,7 @@ void seqOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
     }
 }
 
-void seqOnDraw(M5Canvas& canvas, const UiPalette& pal,
+void seqOnDraw(PondCanvas& canvas, const UiPalette& pal,
                const DawState& state, const AudioTelemetry& tel) {
     // Top step inspector strip
     const MelodicStep& cur = state.activePattern().melodic[state.seqTrack][state.seqStep];

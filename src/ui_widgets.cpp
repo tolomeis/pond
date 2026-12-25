@@ -23,13 +23,13 @@ inline float clamp01(float v) {
 // Basic Layout & Control Primitives
 // =============================================================================
 
-void drawCard(M5Canvas& canvas, const UiPalette& pal,
+void drawCard(PondCanvas& canvas, const UiPalette& pal,
               int x, int y, int w, int h, uint16_t borderCol, int radius) {
     canvas.fillRoundRect(x, y, w, h, radius, pal.card);
     canvas.drawRoundRect(x, y, w, h, radius, borderCol);
 }
 
-void drawBadge(M5Canvas& canvas, const UiPalette& pal,
+void drawBadge(PondCanvas& canvas, const UiPalette& pal,
                int x, int y, int w, int h, uint16_t fillCol, uint16_t textCol,
                const char* label, int textPadX) {
     (void)pal;
@@ -38,7 +38,7 @@ void drawBadge(M5Canvas& canvas, const UiPalette& pal,
     canvas.drawString(label, x + textPadX, y + (h - 8) / 2);
 }
 
-void drawParamBar(M5Canvas& canvas, const UiPalette& pal,
+void drawParamBar(PondCanvas& canvas, const UiPalette& pal,
                   int x, int y, int w, int h, float value01,
                   bool active, uint16_t fillCol, bool focused) {
     canvas.fillRect(x, y, w, h, pal.bg);
@@ -53,7 +53,7 @@ void drawParamBar(M5Canvas& canvas, const UiPalette& pal,
     }
 }
 
-void drawLabeledParam(M5Canvas& canvas, const UiPalette& pal,
+void drawLabeledParam(PondCanvas& canvas, const UiPalette& pal,
                       int x, int y, int w,
                       const char* label, const char* valueText,
                       float value01, bool active, uint16_t fillCol,
@@ -74,7 +74,7 @@ void drawLabeledParam(M5Canvas& canvas, const UiPalette& pal,
     canvas.drawString(valueText, barX + barW + 3, y + 1);
 }
 
-void drawVerticalFader(M5Canvas& canvas, const UiPalette& pal,
+void drawVerticalFader(PondCanvas& canvas, const UiPalette& pal,
                        int x, int y, int w, int h, float value01, uint16_t fillCol) {
     canvas.fillRoundRect(x, y, w, h, 2, pal.bg);
     int innerH = h - 2;
@@ -85,7 +85,7 @@ void drawVerticalFader(M5Canvas& canvas, const UiPalette& pal,
     }
 }
 
-void drawVuMini(M5Canvas& canvas, const UiPalette& pal,
+void drawVuMini(PondCanvas& canvas, const UiPalette& pal,
                 int x, int y, int w, int h, float levelL, float levelR) {
     canvas.fillRect(x, y, w, h, pal.bg);
     canvas.drawRect(x, y, w, h, pal.border);
@@ -107,7 +107,7 @@ void drawVuMini(M5Canvas& canvas, const UiPalette& pal,
 // Synth Sound-Design Visualizers (ADSR Envelope & Filter Response)
 // =============================================================================
 
-void drawAdsrGraph(M5Canvas& canvas, const UiPalette& pal,
+void drawAdsrGraph(PondCanvas& canvas, const UiPalette& pal,
                    int x, int y, int w, int h,
                    float attack01, float decay01, float sustain01, float release01,
                    bool active, uint16_t accentCol, int8_t selectedStage) {
@@ -195,7 +195,7 @@ void drawAdsrGraph(M5Canvas& canvas, const UiPalette& pal,
     }
 }
 
-void drawFilterCurve(M5Canvas& canvas, const UiPalette& pal,
+void drawFilterCurve(PondCanvas& canvas, const UiPalette& pal,
                      int x, int y, int w, int h,
                      FilterType type, float cutoff01, float resonance01,
                      bool active, uint16_t accentCol) {
@@ -305,7 +305,7 @@ void drawFilterCurve(M5Canvas& canvas, const UiPalette& pal,
 // Reusable Scrollable Menu / List Widget
 // =============================================================================
 
-uint8_t drawMenuList(M5Canvas& canvas, const UiPalette& pal,
+uint8_t drawMenuList(PondCanvas& canvas, const UiPalette& pal,
                      int x, int y, int w, int h,
                      const MenuItem* items, uint8_t count,
                      const MenuState& st, void* ctx,

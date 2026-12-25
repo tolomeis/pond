@@ -17,8 +17,8 @@
 #pragma once
 
 #include "daw_types.h"
+#include "pond_canvas.h"
 #include "ui_theme.h"
-#include <M5Cardputer.h>
 
 namespace pond {
 
@@ -37,6 +37,9 @@ public:
      */
     bool renderIfNeeded(DawState& state, const AudioTelemetry& telemetry);
 
+    /** @brief Direct read/write access to the backing canvas (used by Linux LVGL shell). */
+    PondCanvas& canvas() { return _canvas; }
+
 private:
     void drawTopBar(const DawState& state, const AudioTelemetry& telemetry);
     void drawBottomStrip(const DawState& state, const AudioTelemetry& telemetry);
@@ -45,7 +48,7 @@ private:
     // IMPORTANT — Static Initialization Order Fiasco guard:
     // `gGui` is a global object in `main.cpp`. Do NOT construct `_canvas(&M5Cardputer.Display)`
     // in the member initializer list; pass `&M5Cardputer.Display` explicitly in `pushSprite()`.
-    M5Canvas _canvas;
+    PondCanvas _canvas;
     UiPalette _pal;
     bool _spriteReady = false;
 

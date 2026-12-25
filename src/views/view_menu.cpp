@@ -13,7 +13,7 @@
 #include "sd_storage.h"
 #include "ui_widgets.h"
 
-#include <M5Cardputer.h>
+#include "platform_hal.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <string.h>
@@ -159,7 +159,7 @@ void setBrightPct(void* rawCtx, int32_t v) {
     if (v < 20) v = 20;
     if (v > 100) v = 100;
     ctx->state->lcdBrightness = static_cast<uint8_t>((v * 255) / 100);
-    M5Cardputer.Display.setBrightness(ctx->state->lcdBrightness);
+    platform::setDisplayBrightness(ctx->state->lcdBrightness);
     ctx->state->dirty = true;
 }
 
@@ -370,7 +370,7 @@ void menuOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
     }
 }
 
-void menuOnDraw(M5Canvas& canvas, const UiPalette& pal,
+void menuOnDraw(PondCanvas& canvas, const UiPalette& pal,
                 const DawState& state, const AudioTelemetry& tel) {
     if (gMode == MENU_MODE_SAVE_NAME) {
         ui::drawCard(canvas, pal, 8, 22, 224, 76, pal.cyan, 4);

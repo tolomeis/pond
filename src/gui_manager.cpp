@@ -5,6 +5,7 @@
  */
 
 #include "gui_manager.h"
+#include "platform_hal.h"
 #include "ui_widgets.h"
 #include "view_registry.h"
 
@@ -14,8 +15,7 @@
 namespace pond {
 
 bool GuiManager::begin() {
-    M5Cardputer.Display.setRotation(1); // Landscape 240x135
-    M5Cardputer.Display.setBrightness(200);
+    platform::initDisplay(200);
 
     // 8-bit sprite saves 32.4 KB SRAM vs 16-bit (M5GFX expands RGB332 -> RGB565 on SPI push)
     _canvas.setColorDepth(8);
@@ -28,7 +28,7 @@ bool GuiManager::begin() {
 bool GuiManager::renderIfNeeded(DawState& state, const AudioTelemetry& telemetry) {
     if (!_spriteReady) return false;
 
-    uint32_t now = millis();
+    uint32_t now = platform::nowMs();
     uint8_t curStep = telemetryStep(telemetry);
     bool toastActive = (state.toastUntilMs > now && state.toastText[0] != '\0');
     bool stepChanged = (telemetry.playing && curStep != _lastStep);
@@ -74,19 +74,12 @@ bool GuiManager::renderIfNeeded(DawState& state, const AudioTelemetry& telemetry
             vdef.onDraw(_canvas, _pal, state, telemetry);
         }
         drawBottomStrip(state, telemetry);
-        _canvas.pushSprite(&M5Cardputer.Display, 0, 0);
+        platform::presentFull(_canvas);
     } else {
         // Fast partial-strip update: push only the 18 px Top Bar + 15 px Bottom Strip (~4x less SPI)
         drawTopBar(state, telemetry);
         drawBottomStrip(state, telemetry);
-
-        M5Cardputer.Display.startWrite();
-        M5Cardputer.Display.setClipRect(0, 0, SCREEN_W, 18);
-        _canvas.pushSprite(&M5Cardputer.Display, 0, 0);
-        M5Cardputer.Display.setClipRect(0, 120, SCREEN_W, SCREEN_H - 120);
-        _canvas.pushSprite(&M5Cardputer.Display, 0, 0);
-        M5Cardputer.Display.clearClipRect();
-        M5Cardputer.Display.endWrite();
+        platform::presentStrips(_canvas, 18, 120);
     }
     return true;
 }
@@ -213,7 +206,7 @@ void GuiManager::drawBottomStrip(const DawState& state, const AudioTelemetry& te
     _canvas.drawFastHLine(0, 120, SCREEN_W, _pal.border);
 
     // High-contrast temporary toast banner (overrides track strip until toastUntilMs expires)
-    if (state.toastUntilMs > millis() && state.toastText[0] != '\0') {
+    if (state.toastUntilMs > platform::nowMs() && state.toastText[0] != '\0') {
         _canvas.fillRect(0, 121, SCREEN_W, 14, _pal.cyan);
         _canvas.setTextColor(_pal.bg);
         _canvas.setTextDatum(middle_center);

@@ -60,7 +60,7 @@ void bankOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
     if (in.keyPressed('v')) actions::pastePattern(state, state.bankCursor);
 }
 
-void bankOnDraw(M5Canvas& canvas, const UiPalette& pal,
+void bankOnDraw(PondCanvas& canvas, const UiPalette& pal,
                 const DawState& state, const AudioTelemetry& tel) {
     // Top inspector strip (y = 19..30)
     char hdr[48];

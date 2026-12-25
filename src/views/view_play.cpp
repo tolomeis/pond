@@ -15,7 +15,7 @@ namespace views {
 
 namespace {
 
-void drawPianoKeys(M5Canvas& canvas, const UiPalette& pal,
+void drawPianoKeys(PondCanvas& canvas, const UiPalette& pal,
                    int x, int y, int w, int h, const DawState& state) {
     static const uint8_t WHITE_OFFSETS[15] = {
         0, 2, 4, 5, 7, 9, 11,  12, 14, 16, 17, 19, 21, 23,  24
@@ -55,7 +55,7 @@ void drawPianoKeys(M5Canvas& canvas, const UiPalette& pal,
     }
 }
 
-void drawDrumPads(M5Canvas& canvas, const UiPalette& pal,
+void drawDrumPads(PondCanvas& canvas, const UiPalette& pal,
                   int x, int y, int w, int h, const DawState& state) {
     static const char* const PAD_KEYS[NUM_DRUM_LANES] = {"Z", "X", "C", "V", "B", "N", "M", "A"};
     int cols = 4, rows = 2, gap = 3;
@@ -198,7 +198,7 @@ void playOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
     }
 }
 
-void playOnDraw(M5Canvas& canvas, const UiPalette& pal,
+void playOnDraw(PondCanvas& canvas, const UiPalette& pal,
                 const DawState& state, const AudioTelemetry& tel) {
     const TrackConfig& tr = state.tracks[state.activeTrack];
     uint16_t tCol = trackColor(pal, state.activeTrack);

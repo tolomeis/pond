@@ -10,7 +10,7 @@
  */
 
 #include "daw_types.h"
-#include <M5Cardputer.h>
+#include "pond_canvas.h"
 
 namespace pond {
 
@@ -36,7 +36,7 @@ struct UiPalette {
 };
 
 /** @brief Populates Pond's default dark neon palette using `canvas.color565()`. */
-inline void initDefaultPalette(UiPalette& pal, M5Canvas& canvas) {
+inline void initDefaultPalette(UiPalette& pal, PondCanvas& canvas) {
     pal.bg       = canvas.color565(0, 0, 0);
     pal.card     = canvas.color565(36, 36, 85);
     pal.border   = canvas.color565(73, 109, 170);

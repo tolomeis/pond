@@ -4,14 +4,11 @@
  */
 
 #include "input_manager.h"
-#include "adv_keyboard_reader.h"
 #include "daw_actions.h"
 #include "input_frame.h"
+#include "platform_hal.h"
 #include "view_registry.h"
 
-#include <M5Cardputer.h>
-#include <ctype.h>
-#include <memory>
 #include <stdio.h>
 #include <string.h>
 
@@ -19,29 +16,20 @@ namespace pond {
 
 void InputManager::begin() {
     memset(_prevCharDown, 0, sizeof(_prevCharDown));
-
-    // Inject full-FIFO draining TCA8418 reader on Cardputer ADV (fixes dropped keys & chords)
-    if (M5.getBoard() == m5::board_t::board_M5CardputerADV) {
-        M5Cardputer.Keyboard.begin(std::make_unique<AdvTcaKeyboardReader>());
-    } else {
-        M5Cardputer.Keyboard.begin();
-    }
+    platform::initInput();
 }
 
 void InputManager::update(DawState& state, AudioEngine& audio) {
-    M5Cardputer.update();
+    platform::RawInputState raw;
+    platform::pollInput(raw);
     actions::syncPlayingPattern(state, audio);
-    M5Cardputer.Keyboard.updateKeyList();
-    M5Cardputer.Keyboard.updateKeysState();
 
     // Hardware G0 button (top-left of Cardputer) toggles Play / Stop explicitly from telemetry
-    if (M5Cardputer.BtnA.wasPressed()) {
+    if (raw.transportBtnPressed) {
         bool wantPlay = !audio.telemetry().playing;
         audio.setTransport(wantPlay);
         actions::showToast(state, wantPlay ? "PLAY" : "STOPPED", 800);
     }
-
-    const auto& ks = M5Cardputer.Keyboard.keysState();
 
     auto rising = [](bool cur, bool& prev) -> bool {
         bool edge = cur && !prev;
@@ -49,47 +37,32 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
         return edge;
     };
 
-    // Build unshifted physical key bitmap from `keyList()` using `value_first` so Shift
-    // combos never mutate characters (`[` -> `{`, `2` -> `@`) and non-printables stay filtered out.
-    bool curCharDown[128] = {false};
-    for (const auto& pt : M5Cardputer.Keyboard.keyList()) {
-        bool printable = (pt.y == 0 && pt.x >= 0 && pt.x <= 12) ||
-                         (pt.y == 1 && pt.x >= 1 && pt.x <= 13) ||
-                         (pt.y == 2 && pt.x >= 2 && pt.x <= 12) ||
-                         (pt.y == 3 && pt.x >= 3 && pt.x <= 12);
-        if (!printable) continue;
-        unsigned char c = static_cast<unsigned char>(
-            tolower(static_cast<unsigned char>(M5Cardputer.Keyboard.getKeyValue(pt).value_first))
-        );
-        if (c < 128) curCharDown[c] = true;
-    }
-
     // Assemble stack-only InputFrame snapshot for this tick
     InputFrame in;
-    in.tab       = rising(ks.tab, _prevTab);
-    in.space     = rising(ks.space, _prevSpace);
-    in.enter     = rising(ks.enter, _prevEnter);
-    in.backspace = rising(ks.backspace, _prevBs);
-    in.del       = rising(ks.del, _prevDel);
-    in.esc       = rising(ks.esc, _prevEsc);
-    in.left      = rising(ks.left, _prevLeft);
-    in.right     = rising(ks.right, _prevRight);
-    in.up        = rising(ks.up, _prevUp);
-    in.down      = rising(ks.down, _prevDown);
-    in.f1        = rising(ks.f1, _prevF1);
-    in.f2        = rising(ks.f2, _prevF2);
-    in.f3        = rising(ks.f3, _prevF3);
-    in.f4        = rising(ks.f4, _prevF4);
-    in.f11       = rising(ks.f11, _prevF11);
-    in.f12       = rising(ks.f12, _prevF12);
+    in.tab       = rising(raw.tab, _prevTab);
+    in.space     = rising(raw.space, _prevSpace);
+    in.enter     = rising(raw.enter, _prevEnter);
+    in.backspace = rising(raw.backspace, _prevBs);
+    in.del       = rising(raw.del, _prevDel);
+    in.esc       = rising(raw.esc, _prevEsc);
+    in.left      = rising(raw.left, _prevLeft);
+    in.right     = rising(raw.right, _prevRight);
+    in.up        = rising(raw.up, _prevUp);
+    in.down      = rising(raw.down, _prevDown);
+    in.f1        = rising(raw.f1, _prevF1);
+    in.f2        = rising(raw.f2, _prevF2);
+    in.f3        = rising(raw.f3, _prevF3);
+    in.f4        = rising(raw.f4, _prevF4);
+    in.f11       = rising(raw.f11, _prevF11);
+    in.f12       = rising(raw.f12, _prevF12);
 
-    in.shift = ks.shift;
-    in.fn    = ks.fn;
-    in.ctrl  = ks.ctrl;
-    in.alt   = ks.alt;
-    in.noMod = (!ks.fn && !ks.ctrl && !ks.alt);
+    in.shift = raw.shift;
+    in.fn    = raw.fn;
+    in.ctrl  = raw.ctrl;
+    in.alt   = raw.alt;
+    in.noMod = (!raw.fn && !raw.ctrl && !raw.alt);
 
-    in.curDown  = curCharDown;
+    in.curDown  = raw.charDown;
     in.prevDown = _prevCharDown;
 
     in.navLeft  = in.left  || in.plainPressed(',');
@@ -105,7 +78,7 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
             vdef.onInput(state, audio, in);
         }
         actions::commitPatternIfDirty(state, audio);
-        memcpy(_prevCharDown, curCharDown, sizeof(_prevCharDown));
+        memcpy(_prevCharDown, raw.charDown, sizeof(_prevCharDown));
         return;
     }
 
@@ -113,7 +86,7 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
     if (!in.fn && in.keyPressed('`')) {
         state.showHelp = !state.showHelp;
         state.dirty = true;
-        memcpy(_prevCharDown, curCharDown, sizeof(_prevCharDown));
+        memcpy(_prevCharDown, raw.charDown, sizeof(_prevCharDown));
         return;
     }
 
@@ -123,7 +96,7 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
             state.showHelp = false;
             state.dirty = true;
         }
-        memcpy(_prevCharDown, curCharDown, sizeof(_prevCharDown));
+        memcpy(_prevCharDown, raw.charDown, sizeof(_prevCharDown));
         return;
     }
 
@@ -188,7 +161,7 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
     actions::commitPatternIfDirty(state, audio);
 
     // Save current ASCII key bitmap for the next tick's rising-edge comparison
-    memcpy(_prevCharDown, curCharDown, sizeof(_prevCharDown));
+    memcpy(_prevCharDown, raw.charDown, sizeof(_prevCharDown));
 }
 
 } // namespace pond
