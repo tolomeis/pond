@@ -210,14 +210,25 @@ bool saveProject(const DawState& state, const char* name) {
     proj.editBank = state.editBank;
 
 #ifdef POND_PLATFORM_LINUX
-    FILE* f = fopen(path, "wb");
+    // Write a sibling temp file first so a failed save never destroys the previous version
+    char tmpPath[610];
+    snprintf(tmpPath, sizeof(tmpPath), "%s.tmp", path);
+    FILE* f = fopen(tmpPath, "wb");
     if (!f) return false;
-    size_t written = fwrite(&proj, 1, sizeof(proj), f);
-    fflush(f);
-    fclose(f);
-    return (written == sizeof(proj));
+    bool ok = (fwrite(&proj, 1, sizeof(proj), f) == sizeof(proj));
+    ok = (fflush(f) == 0) && ok;
+    ok = (fsync(fileno(f)) == 0) && ok;
+    ok = (fclose(f) == 0) && ok;
+    if (!ok || rename(tmpPath, path) != 0) {
+        unlink(tmpPath);
+        return false;
+    }
+    return true;
 #else
-    File f = SD.open(path, FILE_WRITE);
+    // Write a sibling temp file first so a failed save never destroys the previous version
+    char tmpPath[56];
+    snprintf(tmpPath, sizeof(tmpPath), "%s.tmp", path);
+    File f = SD.open(tmpPath, FILE_WRITE);
     if (!f) {
         gSdReady = false;
         return false;
@@ -226,7 +237,13 @@ bool saveProject(const DawState& state, const char* name) {
     size_t written = f.write(reinterpret_cast<const uint8_t*>(&proj), sizeof(proj));
     f.flush();
     f.close();
-    return (written == sizeof(proj));
+    if (written != sizeof(proj)) {
+        SD.remove(tmpPath);
+        return false;
+    }
+    // FAT rename can't replace an existing file; if power dies in between, the song survives as `.pnd.tmp`
+    if (SD.exists(path) && !SD.remove(path)) return false;
+    return SD.rename(tmpPath, path);
 #endif
 }
 
