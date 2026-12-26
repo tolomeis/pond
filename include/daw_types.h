@@ -611,8 +611,9 @@ inline void initDefaultDawState(DawState& s) {
 
     s.currentEditPattern = 0;
     s.currentPlayPattern = 0;
-    s.patterns[0] = s.editBank; // Sync Core 0's initial live buffer before AudioEngine::begin()
-    s.patternIdx = 0;
+    // Publish via the next ring slot: on "Load Demo" the current one may be being read by the audio thread
+    s.patternIdx = static_cast<uint8_t>((s.patternIdx + 1U) % DawState::AUDIO_BANK_SLOTS);
+    s.patterns[s.patternIdx] = s.editBank;
 }
 
 } // namespace pond

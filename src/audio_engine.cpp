@@ -134,6 +134,8 @@ bool AudioEngine::begin(const DawState& initialState) {
     _midiOutQueue.clear();
     _midiOutFlags.store(midiConfigToOutFlags(initialState.midi), std::memory_order_relaxed);
     _midiTrackMap.store(packMidiTrackMap(initialState.midi), std::memory_order_relaxed);
+    _appliedMidiFlags = _midiOutFlags.load(std::memory_order_relaxed);
+    _appliedMidiMap = _midiTrackMap.load(std::memory_order_relaxed);
     _telemetry.blockUs = (uint32_t)((1000000ULL * AMY_BLOCK_SIZE) / AMY_SAMPLE_RATE);
     _telemetry.bootStage = 0;
 
@@ -320,6 +322,33 @@ void AudioEngine::pushMidiOut(uint8_t len, uint8_t b0, uint8_t b1, uint8_t b2) {
     MidiOutMsg msg = {len, b0, b1, b2};
     _midiOutQueue.push(msg); // Wait-free; silently drops if UI hasn't drained yet
 }
+
+void AudioEngine::releaseReroutedTracks() {
+    const uint8_t flags = _midiOutFlags.load(std::memory_order_relaxed);
+    const uint32_t map = _midiTrackMap.load(std::memory_order_relaxed);
+    if (flags == _appliedMidiFlags && map == _appliedMidiMap) return;
+
+    // A held note's note-off would follow the NEW route and never reach where its note-on went
+    constexpr uint8_t NOTE_FLAGS = MIDI_FLAG_OUT_SEQ | MIDI_FLAG_OUT_LIVE;
+    const bool notesOutDisabled = (_appliedMidiFlags & ~flags & NOTE_FLAGS) != 0;
+    for (uint8_t t = 0; t < NUM_TRACKS; ++t) {
+        const uint8_t was = static_cast<uint8_t>(_appliedMidiMap >> (t * 8));
+        const uint8_t now = static_cast<uint8_t>(map >> (t * 8));
+        if (was == now && !notesOutDisabled) continue;
+        if ((_appliedMidiFlags & NOTE_FLAGS) && ((was >> 4) & 0x03U) != ROUTE_INT) {
+            pushMidiOut(3, static_cast<uint8_t>(0xB0U | (was & 0x0FU)), 123, 0); // CC 123 All Notes Off
+        }
+        if (was != now) {
+            amy_event off = amy_default_event();
+            off.synth = synthChannelForTrack(t);
+            off.velocity = 0.0f;
+            amy_add_event(&off);
+        }
+    }
+    _appliedMidiFlags = flags;
+    _appliedMidiMap = map;
+}
+
 // void AudioEngine::setMelodicStep(uint8_t track, uint8_t step, const MelodicStep& st, bool skipOnce) {
 //     AudioCmd c = {};
 //     c.type = CMD_SET_MELODIC_STEP;
@@ -448,7 +477,7 @@ uint8_t AudioEngine::voicesForTrack(uint8_t track) const {
     if (track >= NUM_MELODIC_TRACKS) return 1;
     const TrackConfig& tr = _tracks[track];
     if (tr.engine == ENGINE_PIANO && (tr.patchIdx % 4) == 3) {
-        // Patch 256 (partial grand) uses ~21 oscs/voice: T0=2v, T1=1v, T2=1v -> max 4*21 + 32 drums = 116 <= 120
+        // Patch 256 (partial grand) uses 25 oscs/voice: T0=2v, T1=1v, T2=1v -> max 4*25 + 38 drums = 138 oscs
         return (track == 0) ? 2 : 1;
     }
     return (track == 1) ? 1 : ((track == 2) ? 2 : 4);
@@ -480,7 +509,7 @@ void AudioEngine::applyMasterVolume() {
  * AMY built-in patch number ranges:
  *   - 0..127   : Juno-6 analog polyphonic patches (`ENGINE_JUNO`)
  *   - 128..255 : Yamaha DX7 6-operator FM patches (`ENGINE_DX7`)
- *   - 256      : AMY additive `INTERP_PARTIALS` grand piano (~21 oscs/voice; capped so all 3 tracks fit <= 120 oscs)
+ *   - 256      : AMY additive `INTERP_PARTIALS` grand piano (25 oscs/voice; capped so all 3 tracks fit in `max_oscs`)
  *   - 258      : General MIDI 808 drum kit (loaded permanently on Synth 10)
  *
  * Sets `SYNTH_FLAGS_NO_NOTE_WARNINGS` so unmatched note-offs never write blocking UART logs from Core 0,
@@ -546,7 +575,7 @@ void AudioEngine::configureSynthTrack(uint8_t track, EngineType engine, uint8_t 
                     break;
                 default:
                     e.num_voices = voices;
-                    e.patch_number = 256; // AMY partial grand (T0=2v, T1/T2=1v -> always <= 116 oscs)
+                    e.patch_number = 256; // AMY partial grand (T0=2v, T1/T2=1v -> at most 138 oscs)
                     break;
             }
             break;
@@ -570,7 +599,7 @@ void AudioEngine::configureSynthTrack(uint8_t track, EngineType engine, uint8_t 
  *     helper render task on Core 0, renders the upper half of the oscs here, and waits for the helper's
  *     lower half. AMY alternates new voices between the halves. No extra locking is needed: every
  *     `amy_add_event()` happens in this task outside `amy_update()`, while the helper is idle.
- *   - `max_buses = 2`, `max_oscs = 120`: fits all 4 tracks simultaneously with ~98 KB free heap.
+ *   - `max_buses = 2`, `max_oscs = 224`: fits every engine combination on all 4 tracks.
  */
 void AudioEngine::initAmy() {
     _telemetry.bootStage = 1;
@@ -593,9 +622,11 @@ void AudioEngine::initAmy() {
     cfg.platform.multicore = 0;
 #endif
     cfg.platform.multithread = 0;
-    // 32 drums + 8 bass + 16 keys + 44 lead = 100 oscs max -> 120 gives clean headroom
+    // Worst case is 38 drums + 4 partial-grand voices * 25 = 138. AMY needs each voice's
+    // oscs to be consecutive, so patch changes fragment the table: smaller caps drop grand voices.
+    // Oscs are allocated on use; an unused slot only costs ~10 bytes.
     cfg.max_buses = 2;
-    cfg.max_oscs = 128; //! we have ram to spare (for now) so we can load the true 808
+    cfg.max_oscs = 224;
     cfg.max_voices = 16;
     cfg.max_synths = 16;
     cfg.max_memory_patches = 4;
@@ -712,6 +743,11 @@ void AudioEngine::releasePreviewNote(uint8_t track) {
                 _monoLastNote[track] = -1;
             }
         }
+        if ((_midiOutFlags.load(std::memory_order_relaxed) & MIDI_FLAG_OUT_LIVE) &&
+            midiRouteForTrack(track) != ROUTE_INT) {
+            pushMidiOut(3, static_cast<uint8_t>(0x80U | midiChannelForTrack(track)),
+                        static_cast<uint8_t>(_previewNote[track] & 0x7F), 0);
+        }
         _previewNote[track] = -1;
         _previewRemain[track] = 0;
     }
@@ -817,11 +853,22 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
                 }
             }
 
-            amy_event e = amy_default_event();
-            e.synth = synthChannelForTrack(tr);
-            e.midi_note = cmd.note;
-            e.velocity = cmd.value;
-            amy_add_event(&e);
+            const TrackOutRoute route = midiRouteForTrack(tr);
+            if (route != ROUTE_EXT) {
+                amy_event e = amy_default_event();
+                e.synth = synthChannelForTrack(tr);
+                e.midi_note = cmd.note;
+                e.velocity = cmd.value;
+                amy_add_event(&e);
+            }
+            if (route != ROUTE_INT &&
+                (_midiOutFlags.load(std::memory_order_relaxed) & MIDI_FLAG_OUT_LIVE)) {
+                int v7 = static_cast<int>(cmd.value * 127.0f + 0.5f);
+                if (v7 < 1) v7 = 1;
+                if (v7 > 127) v7 = 127;
+                pushMidiOut(3, static_cast<uint8_t>(0x90U | midiChannelForTrack(tr)),
+                            static_cast<uint8_t>(cmd.note & 0x7F), static_cast<uint8_t>(v7));
+            }
 
             if (tr < NUM_MELODIC_TRACKS) {
                 uint16_t durMs = (cmd.paramB >= 20) ? cmd.paramB : 180;
@@ -829,7 +876,7 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
                 _previewRemain[tr] = static_cast<int32_t>(
                     (static_cast<uint64_t>(durMs) * AMY_SAMPLE_RATE) / 1000ULL
                 );
-                if (voicesForTrack(tr) == 1) {
+                if (route != ROUTE_EXT && voicesForTrack(tr) == 1) {
                     _monoLastNote[tr] = static_cast<int8_t>(cmd.note);
                 }
             }
@@ -1491,7 +1538,8 @@ void AudioEngine::applyTrackFilter(uint8_t track) {
 }
 
 int16_t* AudioEngine::renderOneBlock() {
-    // 1. Drain all queued commands from the UI thread immediately
+    // 1. Silence rerouted tracks, then drain all queued commands from the UI thread immediately
+    releaseReroutedTracks();
     AudioCmd cmd;
     while (_cmdQueue.pop(cmd)) {
         applyCmd(cmd);
