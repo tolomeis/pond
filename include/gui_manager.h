@@ -3,7 +3,7 @@
  * @brief Core 1 off-screen 8-bit sprite renderer and dirty-flag UI shell for Pond.
  *
  * Screen layout on the M5Stack Cardputer ADV (240x135 ST7789V2 LCD):
- *   - Top bar      (y =   0..17,  18 px): Pond/REC pill, view tabs, transport, BPM, VU, DSP %, sync tag
+ *   - Top bar      (y =   0..17,  18 px): Pond/REC pill, view tabs, transport, BPM, VU, DSP %
  *   - Main canvas  (y =  18..119, 102 px): Dispatched to active `ViewDef::onDraw` or Help overlay
  *   - Bottom strip (y = 120..134, 15 px): Persistent 4-track mute/activity bar, or temporary toast banner
  *
@@ -54,12 +54,11 @@ private:
 
     // Dirty-tracking cache from the last pushed frame
     uint8_t _lastStep = 255;       ///< Last rendered sequencer step (255 = force initial draw).
+    uint8_t _lastTheme = 255;      ///< Last applied UI theme index (triggers live palette reload).
     bool _lastPlaying = false;     ///< Last rendered play/stop state.
     bool _lastToastActive = false; ///< Whether a toast banner was visible on the last frame.
     bool _lastMetersActive = false;///< Ensures one clean zero-out frame when VU/LEDs finish decaying.
     uint32_t _lastAnimDrawMs = 0;  ///< Timestamp of the last meter/LED animation frame (~12 FPS cap).
-
-    static constexpr const char* SYNC_TAGS[SYNC_COUNT] = {"M", "P"};
 };
 
 } // namespace pond
