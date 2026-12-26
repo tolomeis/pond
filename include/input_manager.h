@@ -51,6 +51,8 @@ private:
     bool _prevF4 = false;
     bool _prevF11 = false;
     bool _prevF12 = false;
+    int8_t _heldDir = 0;        ///< Left/Right currently held (-1/+1), 0 = none.
+    uint32_t _nextRepeatMs = 0; ///< When the held direction repeats next.
     bool _prevCharDown[128] = {false}; ///< ASCII table (0..127) of keys held on the previous tick.
 };
 

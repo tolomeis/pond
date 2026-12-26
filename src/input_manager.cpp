@@ -71,6 +71,20 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
     in.navUp    = in.up    || in.plainPressed(';');
     in.navDown  = in.down  || in.plainPressed('.');
 
+    // Held Left/Right auto-repeats into `adjust`
+    const bool leftHeld  = raw.left  || (in.noMod && in.keyDown(','));
+    const bool rightHeld = raw.right || (in.noMod && in.keyDown('/'));
+    const int8_t dir = static_cast<int8_t>((rightHeld ? 1 : 0) - (leftHeld ? 1 : 0));
+    const uint32_t nowMs = platform::nowMs();
+    if (dir != _heldDir) {
+        _heldDir = dir;
+        _nextRepeatMs = nowMs + 350;
+        in.adjust = dir;
+    } else if (dir != 0 && static_cast<int32_t>(nowMs - _nextRepeatMs) >= 0) {
+        _nextRepeatMs = nowMs + 60;
+        in.adjust = dir;
+    }
+
     // When a view is actively capturing typed text (e.g. MENU Save-As filename),
     // bypass all global hotkeys (`Tab`, `Space`, `Esc`, `-`, `=`, `` ` ``) and route straight to the view.
     if (state.textInputActive) {

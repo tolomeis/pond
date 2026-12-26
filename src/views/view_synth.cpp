@@ -24,6 +24,8 @@ struct KnobKeys {
     char inc;
 };
 
+enum CursorRow : uint8_t { ROW_TRACK = 0, ROW_PATCH, ROW_KNOBS };
+
 struct PageDef {
     const char* tab;
     uint8_t groups; ///< `ParamFlags` groups reset by Backspace
@@ -33,7 +35,7 @@ struct PageDef {
 };
 
 const PageDef PAGES[SYNTH_PAGE_COUNT] = {
-    {"FLT", PF_FILTER, false, 3, {{P_CUTOFF, 'q', 'w'}, {P_RESONANCE, 'a', 's'}, {P_FILTER_TYPE, 0, 'x'}}},
+    {"FLT", PF_FILTER, false, 3, {{P_FILTER_TYPE, 0, 'x'}, {P_CUTOFF, 'q', 'w'}, {P_RESONANCE, 'a', 's'}}},
     {"ENV", PF_ADSR,   false, 4, {{P_ENV_ATTACK, 'q', 'w'}, {P_ENV_DECAY, 'e', 'r'},
                                   {P_ENV_SUSTAIN, 'a', 's'}, {P_ENV_RELEASE, 'd', 'f'}}},
     {"LFO", PF_LFO,    true,  4, {{P_LFO_RATE, 'q', 'w'}, {P_LFO_DEPTH, 'a', 's'},
@@ -82,20 +84,34 @@ void drawLfoGraph(PondCanvas& canvas, const UiPalette& pal, int x, int y, int w,
 
 void synthOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
     uint8_t trIdx = shownTrack(state);
-    const uint8_t trackCount = currentPage(state).drums ? NUM_TRACKS : NUM_MELODIC_TRACKS;
+    uint8_t trackCount = currentPage(state).drums ? NUM_TRACKS : NUM_MELODIC_TRACKS;
 
-    // Up/Down selects the track; Left/Right browses presets
-    if (in.navUp || in.navDown) {
-        actions::releaseAllNotes(state, audio);
-        state.activeTrack = static_cast<uint8_t>((trIdx + (in.navUp ? trackCount - 1 : 1)) % trackCount);
-        trIdx = state.activeTrack;
-        state.dirty = true;
+    // Up/Down moves the cursor over track, patch and knobs; Left/Right changes what it points at
+    const uint8_t lastRow = static_cast<uint8_t>(ROW_KNOBS + currentPage(state).knobCount - 1);
+    if (in.navUp && state.synthRow > 0) --state.synthRow;
+    if (in.navDown && state.synthRow < lastRow) ++state.synthRow;
+    if (in.navUp || in.navDown) state.dirty = true;
+
+    if (state.synthRow >= ROW_KNOBS) {
+        if (in.adjust) {
+            const ParamId id = currentPage(state).knobs[state.synthRow - ROW_KNOBS].id;
+            actions::nudgeParam(state, audio, trIdx, id, in.adjust, in.shift);
+        }
+    } else if (in.navLeft || in.navRight) {
+        const int dir = in.navRight ? +1 : -1;
+        if (state.synthRow == ROW_PATCH) {
+            actions::cycleTrackPatch(state, audio, trIdx, dir);
+        } else {
+            actions::releaseAllNotes(state, audio);
+            state.activeTrack = static_cast<uint8_t>((trIdx + trackCount + dir) % trackCount);
+            trIdx = state.activeTrack;
+            state.dirty = true;
+        }
     }
-    if (in.navLeft) actions::cycleTrackPatch(state, audio, trIdx, -1);
-    if (in.navRight) actions::cycleTrackPatch(state, audio, trIdx, +1);
 
     if (in.enter || in.plainPressed('v')) {
         state.synthPage = static_cast<SynthSubPage>((state.synthPage + 1) % SYNTH_PAGE_COUNT);
+        if (state.synthRow > ROW_KNOBS) state.synthRow = ROW_KNOBS; // Pages differ in length
         state.dirty = true;
         return;
     }
@@ -122,7 +138,7 @@ void synthOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
         const bool inc = in.keyPressed(k.inc);
         const bool dec = k.dec && in.keyPressed(k.dec);
         if (!inc && !dec) continue;
-        if (page.groups & PF_ADSR) state.adsrStage = i;
+        state.synthRow = static_cast<uint8_t>(ROW_KNOBS + i); // Cursor follows direct keys
         if (!k.dec && state.param(trIdx, k.id) >= static_cast<float>(paramDef(k.id).options - 1)) {
             // Cycling past the last option wraps to the first (nudge skips ones drums can't use)
             state.tracks[trIdx].p[k.id] = -1.0f;
@@ -137,6 +153,12 @@ void synthOnDraw(PondCanvas& canvas, const UiPalette& pal,
     const uint8_t trIdx = shownTrack(state);
     const TrackConfig& tr = state.tracks[trIdx];
     const uint16_t tCol = trackColor(pal, trIdx);
+
+    // Arrow cursor: index of the focused knob (-1 = none), and a marker beside the track/patch rows
+    const int8_t focus = static_cast<int8_t>(state.synthRow) - ROW_KNOBS;
+    if (state.synthRow < ROW_KNOBS) {
+        canvas.fillRect(1, state.synthRow == ROW_TRACK ? 20 : 35, 2, 8, pal.text);
+    }
 
     // Row 1 (y = 20..31): Track tabs + Engine + motion marker + Sub-page tabs
     static const char* const TRK_PILLS[NUM_TRACKS] = {"T1", "T2", "T3", "T4"};
@@ -198,17 +220,17 @@ void synthOnDraw(PondCanvas& canvas, const UiPalette& pal,
         case SYNTH_PAGE_ADSR:
             for (uint8_t i = 0; i < page.knobCount; ++i) {
                 drawKnobRow(canvas, pal, state, trIdx, page.knobs[i].id, 53 + i * 16, 128, 22,
-                            tr.adsrOverride, state.adsrStage == i, rowCols[i]);
+                            tr.adsrOverride, focus == i, rowCols[i]);
             }
             ui::drawAdsrGraph(canvas, pal, 142, 51, 92, 65,
                               tr.p[P_ENV_ATTACK], tr.p[P_ENV_DECAY], tr.p[P_ENV_SUSTAIN], tr.p[P_ENV_RELEASE],
-                              tr.adsrOverride, tCol, static_cast<int8_t>(state.adsrStage));
+                              tr.adsrOverride, tCol, (focus >= 0) ? focus : static_cast<int8_t>(-1));
             break;
 
         case SYNTH_PAGE_LFO:
             for (uint8_t i = 0; i < page.knobCount; ++i) {
                 drawKnobRow(canvas, pal, state, trIdx, page.knobs[i].id, 53 + i * 16, 136, 34,
-                            true, false, tr.p[P_LFO_DEPTH] > 0.0f ? rowCols[i] : pal.border);
+                            true, focus == i, tr.p[P_LFO_DEPTH] > 0.0f ? rowCols[i] : pal.border);
             }
             drawLfoGraph(canvas, pal, 150, 51, 84, 65, static_cast<uint8_t>(tr.p[P_LFO_SHAPE]),
                          tr.p[P_LFO_DEPTH], tCol);
@@ -218,7 +240,7 @@ void synthOnDraw(PondCanvas& canvas, const UiPalette& pal,
             // Two sends for this track, then the settings shared by all tracks
             for (uint8_t i = 0; i < page.knobCount; ++i) {
                 drawKnobRow(canvas, pal, state, trIdx, page.knobs[i].id, (i < 2 ? 50 : 54) + i * 13, 150, 40,
-                            true, false, i < 2 ? tCol : rowCols[i]);
+                            true, focus == i, i < 2 ? tCol : rowCols[i]);
             }
             canvas.drawFastHLine(4, 76, SCREEN_W - 8, pal.border);
             canvas.setTextColor(pal.muted);
@@ -230,15 +252,16 @@ void synthOnDraw(PondCanvas& canvas, const UiPalette& pal,
         default: {
             const uint8_t type = static_cast<uint8_t>(tr.p[P_FILTER_TYPE]);
             const bool fltActive = tr.filterOverride && (type != FLT_NONE);
-            canvas.setTextColor(pal.muted);
+            canvas.setTextColor(focus == 0 ? pal.text : pal.muted);
             canvas.drawString("TYPE", 6, 54);
+            if (focus == 0) canvas.drawRect(38, 50, 40, 16, pal.text);
             ui::drawBadge(canvas, pal, 40, 52, 36, 12,
                           fltActive ? pal.amber : pal.card,
                           fltActive ? pal.bg : pal.muted,
                           tr.filterOverride ? FILTER_SHORT_NAMES[type] : "PTCH", 6);
-            drawKnobRow(canvas, pal, state, trIdx, P_CUTOFF, 75, 130, 22, tr.filterOverride, false,
+            drawKnobRow(canvas, pal, state, trIdx, P_CUTOFF, 75, 130, 22, tr.filterOverride, focus == 1,
                         fltActive ? pal.cyan : pal.border);
-            drawKnobRow(canvas, pal, state, trIdx, P_RESONANCE, 96, 130, 22, tr.filterOverride, false,
+            drawKnobRow(canvas, pal, state, trIdx, P_RESONANCE, 96, 130, 22, tr.filterOverride, focus == 2,
                         fltActive ? pal.coral : pal.border);
             ui::drawFilterCurve(canvas, pal, 144, 51, 90, 65, static_cast<FilterType>(type),
                                 tr.p[P_CUTOFF], tr.p[P_RESONANCE], fltActive, tCol);

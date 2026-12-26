@@ -47,6 +47,7 @@ struct InputFrame {
     bool navRight = false;
     bool navUp    = false;
     bool navDown  = false;
+    int8_t adjust = 0; ///< -1/+1 on Left/Right, repeating while held (for sliding values)
 
     // Borrowed pointers to the 128-entry unshifted ASCII key bitmaps (valid during update() tick)
     const bool* curDown  = nullptr;

@@ -405,8 +405,8 @@ struct DawState {
     uint8_t drumStep = 0;               // Selected step column (0..15) in DRUM view
     uint8_t mixTrack = 0;               // Selected channel strip (0..3) in MIX view
     uint8_t bankCursor = 0;             // Selected pattern slot (0..7) in BANK view
-    SynthSubPage synthPage = SYNTH_PAGE_FILTER; // Active sub-page inside SYNTH (Filter / ADSR)
-    uint8_t adsrStage = 0;              // Highlighted ADSR stage in SYNTH ADSR graph (0=A,1=D,2=S,3=R)
+    SynthSubPage synthPage = SYNTH_PAGE_FILTER; // Active sub-page inside SYNTH (Filter / ADSR / LFO / FX)
+    uint8_t synthRow = 1;               // SYNTH arrow cursor: 0 = track, 1 = patch, 2.. = knobs of the page
     uint8_t lastEntryNote = 60;         // Last note entered in SEQ (reused by Enter toggle)
 
     TrackConfig tracks[NUM_TRACKS];
