@@ -110,7 +110,7 @@ void AudioEngine::configureSpeaker() {
     spk.magnification = 8;      // Exact ~1.0x unity pass-through in mono at setVolume(255) (16 would double & clip!)
     spk.task_pinned_core = 0;   // Keep M5Speaker's mixer OFF the PondAudio core (see above)
     spk.dma_buf_len = AMY_BLOCK_SIZE;
-    spk.dma_buf_count = 3;
+    spk.dma_buf_count = 4;      // ~12 ms, rides out short UI/SD interruptions
     M5Cardputer.Speaker.config(spk);
     M5Cardputer.Speaker.begin();
     //M5Cardputer.Speaker.setVolume(static_cast<uint8_t>(_masterVol * 255.0f));
@@ -489,7 +489,7 @@ void AudioEngine::applyMasterVolume() {
     for (uint8_t bus = 0; bus < NUM_TRACKS; ++bus) {
         amy_event e = amy_default_event();
         e.bus = bus;
-        e.volume = v * sqrtf(v) * 1.4f;
+        e.volume = v * sqrtf(v) * 1.4f * busMonoGain(AMY_NCHANS);
         amy_add_event(&e);
     }
 }
@@ -1161,13 +1161,13 @@ void AudioEngine::busHook(uint16_t bus, int32_t* buf, uint16_t len) {
     AudioEngine* self = sEngine;
     if (!self || bus >= NUM_TRACKS) return;
     if (bus == 0) self->_fx.beginBlock();
-    self->_fx.addSend(static_cast<uint8_t>(bus), buf, len, self->_eff[bus][P_DELAY_SEND], self->_eff[bus][P_REVERB_SEND]);
+    self->_fx.addSend(static_cast<uint8_t>(bus), buf, len, AMY_NCHANS, self->_eff[bus][P_DELAY_SEND], self->_eff[bus][P_REVERB_SEND]);
     if (bus == NUM_TRACKS - 1) {
         const float beats = DELAY_TIME_BEATS[static_cast<int>(self->_globals[P_DELAY_TIME - P_GLOBAL_FIRST])];
         self->_fx.setDelay(beats * 60.0f * static_cast<float>(AMY_SAMPLE_RATE) / static_cast<float>(self->_bpm),
                            self->_globals[P_DELAY_FEEDBACK - P_GLOBAL_FIRST]);
         self->_fx.setReverb(self->_globals[P_REVERB_SIZE - P_GLOBAL_FIRST]);
-        self->_fx.render(buf, len);
+        self->_fx.render(buf, len, AMY_NCHANS);
     }
 }
 
@@ -1625,8 +1625,8 @@ int16_t* AudioEngine::renderOneBlock() {
     int32_t maxL = 0;
     int32_t maxR = 0;
     for (size_t i = 0; i < AMY_BLOCK_SIZE; ++i) {
-        int32_t l = rendered[i * 2];
-        int32_t r = rendered[i * 2 + 1];
+        int32_t l = rendered[i * AMY_NCHANS];
+        int32_t r = rendered[i * AMY_NCHANS + AMY_NCHANS - 1];
         int32_t al = l < 0 ? -l : l;
         int32_t ar = r < 0 ? -r : r;
         if (al > maxL) maxL = al;
@@ -1683,13 +1683,10 @@ void AudioEngine::audioTaskLoop() {
             continue;
         }
 
-        // Downmix AMY stereo L+R -> mono for ES8311 single-DAC hardware
+        // `patch_amy.py` builds AMY in mono, where it swaps each pair of samples for its own I2S driver
+        static_assert(AMY_NCHANS == 1, "patch_amy.py did not run");
         int16_t* dst = _audioRing[_ringWriteIdx];
-        for (size_t i = 0; i < AMY_BLOCK_SIZE; ++i) {
-            int32_t m = (static_cast<int32_t>(rendered[i * 2]) +
-                         static_cast<int32_t>(rendered[i * 2 + 1])) >> 1;
-            dst[i] = static_cast<int16_t>(m);
-        }
+        for (size_t i = 0; i < AMY_BLOCK_SIZE; ++i) dst[i] = rendered[i ^ 1U];
 
         // Queue mono block to M5Speaker (128 int16 samples = 256 bytes)
         M5Cardputer.Speaker.playRaw(

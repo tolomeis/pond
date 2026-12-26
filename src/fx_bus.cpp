@@ -56,11 +56,12 @@ void FxBus::setDelay(float timeSamples, float feedback01) {
 }
 
 void FxBus::beginBlock() {
+    if (!_delayMem.load(std::memory_order_relaxed) && !_reverbMem.load(std::memory_order_relaxed)) return;
     memset(_delayIn, 0, sizeof(_delayIn));
     memset(_reverbIn, 0, sizeof(_reverbIn));
 }
 
-void FxBus::addSend(uint8_t track, const int32_t* stereo, int frames, float delaySend, float reverbSend) {
+void FxBus::addSend(uint8_t track, const int32_t* buf, int frames, int channels, float delaySend, float reverbSend) {
     if (track >= MAX_TRACKS || frames > MAX_HALF * 2) return;
     const float d0 = _lastDelaySend[track];
     const float r0 = _lastReverbSend[track];
@@ -72,13 +73,14 @@ void FxBus::addSend(uint8_t track, const int32_t* stereo, int frames, float dela
     const float dStep = (delaySend - d0) / static_cast<float>(n);
     const float rStep = (reverbSend - r0) / static_cast<float>(n);
     float d = d0, r = r0;
-    const int32_t* left = stereo;
-    const int32_t* right = stereo + frames;
+    const float scale = 0.25f * FROM_FIXED * busMonoGain(channels);
+    const int32_t* left = buf;
+    const int32_t* right = buf + (channels - 1) * frames; // Same block when mono
     for (int i = 0; i < n; ++i) {
         // Averaging each pair of frames (L+R) is both the mono downmix and the half-rate low-pass
         const float x = (static_cast<float>(left[2 * i]) + static_cast<float>(left[2 * i + 1]) +
                          static_cast<float>(right[2 * i]) + static_cast<float>(right[2 * i + 1])) *
-                        (0.25f * FROM_FIXED);
+                        scale;
         d += dStep; // Ramped, so moving a send never clicks
         r += rStep;
         _delayIn[i] += x * d;
@@ -162,7 +164,7 @@ void FxBus::renderReverb(int16_t* mem, int n) {
     _reverbQuiet = wroteSignal ? 0 : ((_reverbQuiet < REVERB_LEN) ? _reverbQuiet + n : REVERB_LEN);
 }
 
-void FxBus::render(int32_t* stereo, int frames) {
+void FxBus::render(int32_t* buf, int frames, int channels) {
     if (frames > MAX_HALF * 2) return;
     const int n = frames / 2;
     memset(_wet, 0, sizeof(_wet));
@@ -170,19 +172,19 @@ void FxBus::render(int32_t* stereo, int frames) {
     int16_t* reverbMem = _reverbMem.load(std::memory_order_acquire);
     if (delayMem) renderDelay(delayMem, n);
     if (reverbMem) renderReverb(reverbMem, n);
+    if (!delayMem && !reverbMem) return;
 
-    // Back to full rate with linear interpolation, same signal on both channels
-    int32_t* left = stereo;
-    int32_t* right = stereo + frames;
+    // Back to full rate with linear interpolation, same signal on every channel
+    const float scale = TO_FIXED / busMonoGain(channels);
     float prev = _lastWet;
     for (int i = 0; i < n; ++i) {
         const float cur = _wet[i];
-        const int32_t mid = static_cast<int32_t>((prev + cur) * (0.5f * TO_FIXED));
-        const int32_t end = static_cast<int32_t>(cur * TO_FIXED);
-        left[2 * i] += mid;
-        right[2 * i] += mid;
-        left[2 * i + 1] += end;
-        right[2 * i + 1] += end;
+        const int32_t mid = static_cast<int32_t>((prev + cur) * (0.5f * scale));
+        const int32_t end = static_cast<int32_t>(cur * scale);
+        for (int32_t* out = buf; out < buf + channels * frames; out += frames) {
+            out[2 * i] += mid;
+            out[2 * i + 1] += end;
+        }
         prev = cur;
     }
     _lastWet = prev;

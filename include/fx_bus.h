@@ -16,6 +16,13 @@
 
 namespace pond {
 
+/**
+ * @brief Gain that makes a mono AMY bus as loud as one side of a stereo one.
+ *
+ * In stereo AMY scales a centered voice by its fast sqrt(0.5) per side; a mono build skips panning.
+ */
+constexpr float busMonoGain(int channels) { return (channels == 1) ? 0.7314453125f : 1.0f; }
+
 class FxBus {
 public:
     /** @brief Allocates the delay/reverb memory if needed. False when RAM is too low. */
@@ -31,12 +38,12 @@ public:
 
     /**
      * @brief Mixes one track into the sends.
-     * @param stereo `left[frames]` followed by `right[frames]`, 8.23 fixed point (AMY bus layout).
+     * @param buf 8.23 fixed point AMY bus: `channels` (1 or 2) consecutive blocks of `frames` samples.
      */
-    void addSend(uint8_t track, const int32_t* stereo, int frames, float delaySend, float reverbSend);
+    void addSend(uint8_t track, const int32_t* buf, int frames, int channels, float delaySend, float reverbSend);
 
-    /** @brief Runs the effects and adds their output to `stereo`. */
-    void render(int32_t* stereo, int frames);
+    /** @brief Runs the effects and adds their output to `buf` (same layout as `addSend()`). */
+    void render(int32_t* buf, int frames, int channels);
 
     /** @brief Silences all tails (panic, project load). */
     void clear();
