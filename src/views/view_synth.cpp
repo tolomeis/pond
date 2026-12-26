@@ -17,8 +17,6 @@ namespace views {
 
 namespace {
 
-static const char* const SYNC_NAMES[SYNC_COUNT] = {"OFF", "G1"};
-
 void formatEnvMs(uint32_t ms, char* out, size_t outLen) {
     if (ms >= 1000U) {
         snprintf(out, outLen, "%.1fs", static_cast<float>(ms) / 1000.0f);
@@ -128,7 +126,6 @@ void synthOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
     }
     if (in.keyPressed('[')) actions::adjustSwing(state, audio, -2);
     if (in.keyPressed(']')) actions::adjustSwing(state, audio, +2);
-    if (in.keyPressed('o')) actions::toggleSyncMode(state, audio);
 
     if (state.synthPage == SYNTH_PAGE_FILTER) {
         // q / w: Filter Cutoff Down / Up (Shift for fine 2% steps, normal 5% sweeps)
@@ -199,65 +196,76 @@ void synthOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
 }
 
 void synthOnDraw(PondCanvas& canvas, const UiPalette& pal,
-                 const DawState& state, const AudioTelemetry& tel) {
+                 const DawState& state, const AudioTelemetry& /*tel*/) {
     const uint8_t trIdx = (state.activeTrack < NUM_MELODIC_TRACKS) ? state.activeTrack : 0;
     const TrackConfig& tr = state.tracks[trIdx];
     const uint16_t tCol = trackColor(pal, trIdx);
 
-    // Main Synth Editor Card (y = 20..98)
-    ui::drawCard(canvas, pal, 4, 20, 232, 78, tCol, 3);
-
-    // Row 1: Melodic Track Selector Pills (T1 T2 T3) + Engine Badge + Sub-page Pills (FLT | ENV)
+    // Row 1 (y = 20..31): Clean underlined Track tabs (T1 T2 T3) + Engine + Sub-page tabs (FLT | ENV)
     static const char* const TRK_PILLS[NUM_MELODIC_TRACKS] = {"T1", "T2", "T3"};
     for (uint8_t t = 0; t < NUM_MELODIC_TRACKS; ++t) {
         bool sel = (t == trIdx);
         uint16_t col = trackColor(pal, t);
-        ui::drawBadge(canvas, pal, 8 + t * 22, 23, 20, 12,
-                      sel ? col : pal.bg, sel ? pal.bg : pal.muted, TRK_PILLS[t], 4);
+        int tx = 6 + t * 22;
+        canvas.setTextColor(sel ? col : pal.muted);
+        canvas.drawString(TRK_PILLS[t], tx, 20);
+        if (sel) {
+            canvas.drawFastHLine(tx, 29, 12, col);
+            canvas.drawFastHLine(tx, 30, 12, col);
+        }
     }
 
-    ui::drawBadge(canvas, pal, 76, 23, 32, 12, engineColor(pal, tr.engine), pal.bg,
-                  ENGINE_SHORT_NAMES[tr.engine], 4);
-
-    canvas.setTextColor(pal.muted);
-    canvas.drawString("v:Pg", 148, 25);
+    canvas.setTextColor(engineColor(pal, tr.engine));
+    canvas.drawString(ENGINE_SHORT_NAMES[tr.engine], 78, 20);
 
     const bool isFlt = (state.synthPage == SYNTH_PAGE_FILTER);
     const bool isEnv = (state.synthPage == SYNTH_PAGE_ADSR);
-    ui::drawBadge(canvas, pal, 176, 23, 26, 12,
-                  isFlt ? pal.cyan : pal.bg, isFlt ? pal.bg : pal.muted, "FLT", 4);
-    ui::drawBadge(canvas, pal, 204, 23, 26, 12,
-                  isEnv ? pal.amber : pal.bg, isEnv ? pal.bg : pal.muted, "ENV", 4);
 
-    // Row 2: Active Patch Browser Strip + Override Badge
+    canvas.setTextColor(isFlt ? pal.text : pal.muted);
+    canvas.drawString("FLT", 184, 20);
+    if (isFlt) {
+        canvas.drawFastHLine(184, 29, 18, pal.cyan);
+        canvas.drawFastHLine(184, 30, 18, pal.cyan);
+    }
+
+    canvas.setTextColor(isEnv ? pal.text : pal.muted);
+    canvas.drawString("ENV", 212, 20);
+    if (isEnv) {
+        canvas.drawFastHLine(212, 29, 18, pal.amber);
+        canvas.drawFastHLine(212, 30, 18, pal.amber);
+    }
+
+    // Row 2 (y = 35..43): Active Patch name + subtle EDIT / PTCH state tag
     char patchLbl[32];
     formatPatchLabel(tr.engine, tr.patchIdx, patchLbl, sizeof(patchLbl));
     char patchLine[36];
     snprintf(patchLine, sizeof(patchLine), "< %s >", patchLbl);
-    if (strlen(patchLine) > 29) patchLine[29] = '\0';
+    if (strlen(patchLine) > 30) patchLine[30] = '\0';
     canvas.setTextColor(pal.text);
-    canvas.drawString(patchLine, 8, 38);
+    canvas.drawString(patchLine, 6, 35);
 
     const bool pageEdited = isEnv ? tr.adsrOverride : tr.filterOverride;
     canvas.setTextColor(pageEdited ? pal.amber : pal.muted);
-    canvas.drawString(pageEdited ? "EDIT" : "PTCH", 204, 38);
+    canvas.setTextDatum(top_right);
+    canvas.drawString(pageEdited ? "EDIT" : "PTCH", SCREEN_W - 6, 35);
+    canvas.setTextDatum(top_left);
 
-    canvas.drawFastHLine(8, 49, 224, pal.border);
+    canvas.drawFastHLine(4, 46, SCREEN_W - 8, pal.border);
 
-    // Main Sub-Page Workspace (y = 52..95)
+    // Spacious frameless OP-1 workspace (y = 50..117 — 24 px taller without bottom hint box!)
     if (isFlt) {
         const uint8_t ftIdx = (tr.filterType < FLT_COUNT) ? static_cast<uint8_t>(tr.filterType) : 0;
         const bool fltActive = tr.filterOverride && (tr.filterType != FLT_NONE);
 
-        // Filter Type badge + concise key hint
-        ui::drawBadge(canvas, pal, 8, 53, 34, 12,
-                      fltActive ? pal.amber : pal.bg,
-                      fltActive ? pal.bg : pal.muted,
-                      tr.filterOverride ? FILTER_SHORT_NAMES[ftIdx] : "PTCH", 5);
+        // Filter Mode readout (left-aligned, clean underline)
         canvas.setTextColor(pal.muted);
-        canvas.drawString("x:Typ BS:Rst", 46, 55);
+        canvas.drawString("TYPE", 6, 54);
+        ui::drawBadge(canvas, pal, 40, 52, 36, 12,
+                      fltActive ? pal.amber : pal.card,
+                      fltActive ? pal.bg : pal.muted,
+                      tr.filterOverride ? FILTER_SHORT_NAMES[ftIdx] : "PTCH", 6);
 
-        // Cutoff bar
+        // Cutoff slider
         char cutVal[10];
         if (tr.filterOverride) {
             float hz = cutoffNormToHz(tr.cutoff);
@@ -269,26 +277,26 @@ void synthOnDraw(PondCanvas& canvas, const UiPalette& pal,
         } else {
             snprintf(cutVal, sizeof(cutVal), "----");
         }
-        ui::drawLabeledParam(canvas, pal, 8, 69, 138, "C", cutVal,
+        ui::drawLabeledParam(canvas, pal, 6, 75, 130, "CUT", cutVal,
                              tr.cutoff, tr.filterOverride,
-                             fltActive ? pal.cyan : pal.border, false, 12, 34);
+                             fltActive ? pal.cyan : pal.border, false, 22, 32);
 
-        // Resonance bar
+        // Resonance slider
         char resVal[10];
         if (tr.filterOverride) {
             snprintf(resVal, sizeof(resVal), "Q%.1f", resonanceNormToQ(tr.resonance));
         } else {
             snprintf(resVal, sizeof(resVal), "----");
         }
-        ui::drawLabeledParam(canvas, pal, 8, 83, 138, "R", resVal,
+        ui::drawLabeledParam(canvas, pal, 6, 96, 130, "RES", resVal,
                              tr.resonance, tr.filterOverride,
-                             fltActive ? pal.coral : pal.border, false, 12, 34);
+                             fltActive ? pal.coral : pal.border, false, 22, 32);
 
-        // Live Filter Frequency-Response Curve widget
-        ui::drawFilterCurve(canvas, pal, 150, 53, 81, 41,
+        // Tall OP-1 Filter Frequency-Response Curve
+        ui::drawFilterCurve(canvas, pal, 144, 51, 90, 65,
                             tr.filterType, tr.cutoff, tr.resonance, fltActive, tCol);
     } else {
-        // AMP ADSR Sub-Page: 4 labeled parameter bars (left) + Live ADSR Graph (right)
+        // AMP ADSR Sub-Page: spacious A / D / S / R sliders (left) + Tall ADSR Graph (right)
         char aVal[10], dVal[10], sVal[10], rVal[10];
         if (tr.adsrOverride) {
             formatEnvMs(envAttackNormToMs(tr.envAttack), aVal, sizeof(aVal));
@@ -302,33 +310,23 @@ void synthOnDraw(PondCanvas& canvas, const UiPalette& pal,
             snprintf(rVal, sizeof(rVal), "----");
         }
 
-        ui::drawLabeledParam(canvas, pal, 8, 52, 126, "A", aVal,
+        ui::drawLabeledParam(canvas, pal, 6, 53, 124, "A", aVal,
                              tr.envAttack, tr.adsrOverride, pal.cyan,
-                             state.adsrStage == 0, 11, 30);
-        ui::drawLabeledParam(canvas, pal, 8, 63, 126, "D", dVal,
+                             state.adsrStage == 0, 12, 30);
+        ui::drawLabeledParam(canvas, pal, 6, 69, 124, "D", dVal,
                              tr.envDecay, tr.adsrOverride, pal.amber,
-                             state.adsrStage == 1, 11, 30);
-        ui::drawLabeledParam(canvas, pal, 8, 74, 126, "S", sVal,
+                             state.adsrStage == 1, 12, 30);
+        ui::drawLabeledParam(canvas, pal, 6, 85, 124, "S", sVal,
                              tr.envSustain, tr.adsrOverride, pal.mint,
-                             state.adsrStage == 2, 11, 30);
-        ui::drawLabeledParam(canvas, pal, 8, 85, 126, "R", rVal,
+                             state.adsrStage == 2, 12, 30);
+        ui::drawLabeledParam(canvas, pal, 6, 101, 124, "R", rVal,
                              tr.envRelease, tr.adsrOverride, pal.violet,
-                             state.adsrStage == 3, 11, 30);
+                             state.adsrStage == 3, 12, 30);
 
-        ui::drawAdsrGraph(canvas, pal, 138, 52, 93, 42,
+        ui::drawAdsrGraph(canvas, pal, 138, 51, 96, 65,
                           tr.envAttack, tr.envDecay, tr.envSustain, tr.envRelease,
                           tr.adsrOverride, tCol, static_cast<int8_t>(state.adsrStage));
     }
-
-    // Bottom Quick Status & Controls Strip (y = 100..118; full DSP/RAM/SD live in MENU)
-    ui::drawCard(canvas, pal, 4, 100, 232, 18, pal.border, 3);
-    uint8_t sIdx = (state.syncMode < SYNC_COUNT) ? static_cast<uint8_t>(state.syncMode) : 0;
-    char sys[56];
-    snprintf(sys, sizeof(sys), "SWG:%u%%  SYN:%s  ':Eng  v:Pg  BS:Rst",
-             state.swingPct,
-             SYNC_NAMES[sIdx]);
-    canvas.setTextColor(pal.cyan);
-    canvas.drawString(sys, 8, 105);
 }
 
 } // namespace views

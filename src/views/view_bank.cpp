@@ -62,36 +62,38 @@ void bankOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
 
 void bankOnDraw(PondCanvas& canvas, const UiPalette& pal,
                 const DawState& state, const AudioTelemetry& tel) {
-    // Top inspector strip (y = 19..30)
+    // Clean top inspector strip (y = 19..30)
     char hdr[48];
     if (state.queuedPattern >= 0) {
-        snprintf(hdr, sizeof(hdr), "Edit:P%u  Play:P%u  Q:P%u", //
+        snprintf(hdr, sizeof(hdr), "ED:P%u  PL:P%u  Q:P%u",
                  state.currentEditPattern + 1U,
                  state.currentPlayPattern + 1U,
                  static_cast<unsigned>(state.queuedPattern + 1));
     } else {
-        snprintf(hdr, sizeof(hdr), "Edit:P%u  Play:P%u%s",
+        snprintf(hdr, sizeof(hdr), "ED:P%u  PL:P%u%s",
                  state.currentEditPattern + 1U,
                  state.currentPlayPattern + 1U,
-                 state.clipboardValid ? "  [copy]" : "");
+                 state.clipboardValid ? "  [CPY]" : "");
     }
-    canvas.setTextColor(pal.cyan);
-    canvas.drawString(hdr, 4, 21);
+    canvas.setTextColor(pal.text);
+    canvas.drawString(hdr, 4, 20);
 
-    // Cycle vs Loop-1 mode pill on right
-    ui::drawBadge(canvas, pal, 184, 19, 52, 11,
-                  state.loopSinglePattern ? pal.amber : pal.mint,
-                  pal.bg,
-                  state.loopSinglePattern ? "LOOP 1" : "CYCLE",
-                  state.loopSinglePattern ? 8 : 11);
+    // Cycle vs Loop-1 flat mode tag on right
+    const char* modeLbl = state.loopSinglePattern ? "LOOP 1" : "CYCLE";
+    uint16_t modeCol = state.loopSinglePattern ? pal.amber : pal.mint;
+    canvas.setTextColor(modeCol);
+    canvas.setTextDatum(top_right);
+    canvas.drawString(modeLbl, SCREEN_W - 6, 20);
+    canvas.setTextDatum(top_left);
+    canvas.drawFastHLine(4, 30, SCREEN_W - 8, pal.border);
 
-    // 2x4 Grid of Pattern Cards (P1..P4 top row, P5..P8 bottom row)
+    // Generous 2x4 Grid of Pattern Cards (uses space freed from removing bottom hint bar!)
     const int cardW = 55;
-    const int cardH = 33;
+    const int cardH = 39;
     const int gapX = 4;
-    const int gapY = 3;
+    const int gapY = 5;
     const int startX = 4;
-    const int startY = 33;
+    const int startY = 34;
     const uint8_t curStep = telemetryStep(tel);
 
     for (uint8_t i = 0; i < NUM_PATTERNS; ++i) {
@@ -106,72 +108,68 @@ void bankOnDraw(PondCanvas& canvas, const UiPalette& pal,
         const bool isPlaying = (i == state.currentPlayPattern);
         const bool isQueued  = (state.queuedPattern == static_cast<int8_t>(i));
 
-        // Card fill & border priority: Cursor > Queued > Playing > Enabled > Skipped
-        uint16_t fillCol = pat.enabled ? pal.card : pal.bg;
-        uint16_t borderCol = pal.border;
-        if (!pat.enabled) borderCol = pal.card;
-        if (isPlaying)    borderCol = pal.mint;
-        if (isQueued)     borderCol = pal.amber;
-        if (isCursor)     borderCol = pal.text;
+        // Flat minimal card: clean canvas interior, hairline outline, 2 px top accent bar
+        uint16_t fillCol = pal.bg;
+        uint16_t accentBar = pal.border;
+        if (pat.enabled) accentBar = pal.muted;
+        if (isEdit)      accentBar = pal.cyan;
+        if (isPlaying)   accentBar = pal.mint;
+        if (isQueued)    accentBar = pal.amber;
 
-        canvas.fillRoundRect(rx, ry, cardW, cardH, 3, fillCol);
-        canvas.drawRoundRect(rx, ry, cardW, cardH, 3, borderCol);
-        if (isCursor) {
-            canvas.drawRect(rx + 1, ry + 1, cardW - 2, cardH - 2,
-                            isPlaying ? pal.mint : (isQueued ? pal.amber : pal.cyan));
+        canvas.fillRect(rx, ry, cardW, cardH, fillCol);
+        canvas.drawRect(rx, ry, cardW, cardH, isCursor ? pal.text : pal.border);
+        if (pat.enabled || isPlaying || isQueued || isEdit) {
+            canvas.fillRect(rx + 1, ry + 1, cardW - 2, 2, accentBar);
         }
 
-        // Card header: P# label + live/edit glyphs + ON/-- status pill
+        // Card header: P# + live/edit/queue glyph + subtle ON/-- tag
         char pLbl[4];
         snprintf(pLbl, sizeof(pLbl), "P%u", i + 1U);
         canvas.setTextColor(pat.enabled ? pal.text : pal.muted);
-        canvas.drawString(pLbl, rx + 4, ry + 3);
+        canvas.drawString(pLbl, rx + 4, ry + 5);
 
         if (isPlaying && tel.playing) {
-            canvas.fillTriangle(rx + 19, ry + 4, rx + 19, ry + 10, rx + 24, ry + 7, pal.mint);
+            canvas.fillTriangle(rx + 19, ry + 6, rx + 19, ry + 12, rx + 24, ry + 9, pal.mint);
         } else if (isQueued) {
             canvas.setTextColor(pal.amber);
-            canvas.drawString(">", rx + 19, ry + 3);
+            canvas.drawString(">", rx + 19, ry + 5);
         } else if (isEdit) {
             canvas.setTextColor(pal.cyan);
-            canvas.drawString("E", rx + 19, ry + 3);
+            canvas.drawString("E", rx + 19, ry + 5);
         }
 
-        // Edit-dot in corner when both playing/queued AND selected for edit
         if (isEdit && ((isPlaying && tel.playing) || isQueued)) {
-            canvas.fillRect(rx + 27, ry + 5, 3, 3, pal.cyan);
+            canvas.fillRect(rx + 27, ry + 7, 2, 2, pal.cyan);
         }
 
-        ui::drawBadge(canvas, pal, rx + cardW - 21, ry + 2, 18, 9,
-                      pat.enabled ? (isPlaying ? pal.mint : pal.border) : pal.bg,
-                      pat.enabled ? (isPlaying ? pal.bg : pal.text) : pal.muted,
-                      pat.enabled ? "ON" : "--", 3);
+        canvas.setTextColor(pat.enabled ? (isPlaying ? pal.mint : pal.muted) : pal.border);
+        canvas.setTextDatum(top_right);
+        canvas.drawString(pat.enabled ? "ON" : "--", rx + cardW - 4, ry + 5);
+        canvas.setTextDatum(top_left);
 
-        // Mini 4-track x 16-step groove fingerprint inside each card (48 px wide = 3 px/step)
+        // Mini 4-track x 16-step groove fingerprint (48 px wide = 3 px/step, generous vertical pitch)
         const int gx = rx + 4;
-        const int gy = ry + 15;
+        const int gy = ry + 18;
         for (int t = 0; t < NUM_TRACKS; ++t) {
-            const int ty = gy + t * 4;
-            const uint16_t dotCol = pat.enabled ? trackColor(pal, t) : pal.muted;
+            const int ty = gy + t * 5;
+            const uint16_t dotCol = pat.enabled ? trackColor(pal, t) : pal.border;
             for (int s = 0; s < NUM_STEPS; ++s) {
                 bool hasHit = (t < NUM_MELODIC_TRACKS)
                     ? (pat.melodic[t][s].note > 0)
                     : (pat.drumMask[s] != 0);
                 if (hasHit) {
-                    canvas.fillRect(gx + s * 3, ty, 2, 2, dotCol);
+                    canvas.fillRect(gx + s * 3, ty, 2, 3, dotCol);
+                } else if (s % 4 == 0 && pat.enabled) {
+                    canvas.drawPixel(gx + s * 3, ty + 1, pal.border);
                 }
             }
         }
 
         // Live step playhead sweep on the currently playing card
         if (isPlaying && tel.playing) {
-            canvas.drawFastVLine(gx + curStep * 3, gy - 1, 16, pal.text);
+            canvas.drawFastVLine(gx + curStep * 3, gy - 1, 20, pal.text);
         }
     }
-
-    // Compact bottom control hint bar (y = 106..118)
-    canvas.setTextColor(pal.muted);
-    canvas.drawString("ENT:Ed e:On q:Que l:Lp c/v:Cp/Ps BS:Cl", 4, 108);
 }
 
 } // namespace views

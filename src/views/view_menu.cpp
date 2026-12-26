@@ -58,7 +58,6 @@ void pushFullStateToAudio(DawState& state, AudioEngine& audio) {
 
     audio.setBpm(state.bpm);
     audio.setSwing(state.swingPct);
-    audio.setSyncMode(state.syncMode);
     audio.setLoopSingle(state.loopSinglePattern);
     audio.setQueuedPattern(static_cast<int8_t>(state.currentPlayPattern));
 
@@ -117,17 +116,18 @@ void onOpenLoad(void* rawCtx) {
     ctx->state->dirty = true;
 }
 
-int32_t getSyncModeVal(void* rawCtx) {
+int32_t getThemeVal(void* rawCtx) {
     auto* ctx = static_cast<MenuContext*>(rawCtx);
-    return static_cast<int32_t>(ctx->state->syncMode);
+    return static_cast<int32_t>(ctx->state->uiTheme);
 }
 
-void setSyncModeVal(void* rawCtx, int32_t v) {
+void setThemeVal(void* rawCtx, int32_t v) {
     auto* ctx = static_cast<MenuContext*>(rawCtx);
-    SyncMode m = (v == 1) ? SYNC_PO_G1 : SYNC_OFF;
-    ctx->state->syncMode = m;
-    ctx->audio->setSyncMode(m);
-    actions::showToast(*ctx->state, (m == SYNC_PO_G1) ? "SYNC: PO G1 ON" : "SYNC: OFF", 800);
+    if (v < 0 || v >= THEME_COUNT) v = 0;
+    ctx->state->uiTheme = static_cast<uint8_t>(v);
+    char msg[24];
+    snprintf(msg, sizeof(msg), "THEME: %s", THEME_NAMES[v]);
+    actions::showToast(*ctx->state, msg, 750);
 }
 
 int32_t getSwingVal(void* rawCtx) {
@@ -209,12 +209,10 @@ void onMountSd(void* rawCtx) {
     actions::showToast(*ctx->state, ok ? "SD MOUNTED OK" : "NO SD CARD", 1000);
 }
 
-static const char* const SYNC_LABELS[2] = {"OFF", "G1"};
-
 static const ui::MenuItem kMenuItems[] = {
     {"Save Project",  ui::MENU_ACTION, 0,   0,  0, nullptr,     nullptr, nullptr,        nullptr,        onOpenSave},
     {"Load Project",  ui::MENU_ACTION, 0,   0,  0, nullptr,     nullptr, nullptr,        nullptr,        onOpenLoad},
-    {"PO-SYNC Out",   ui::MENU_ENUM,   0,   1,  1, SYNC_LABELS, nullptr, getSyncModeVal, setSyncModeVal, nullptr},
+    {"Theme",         ui::MENU_ENUM,   0,   THEME_COUNT - 1, 1, THEME_NAMES, nullptr, getThemeVal, setThemeVal, nullptr},
     {"Swing",         ui::MENU_INT,   50,  75,  2, nullptr,     "%",     getSwingVal,    setSwingVal,    nullptr},
     {"Brightness",    ui::MENU_FLOAT, 20, 100, 10, nullptr,     "%",     getBrightPct,   setBrightPct,   nullptr},
     {"New Blank",     ui::MENU_ACTION, 0,   0,  0, nullptr,     nullptr, nullptr,        nullptr,        onNewBlankSong},
@@ -373,39 +371,41 @@ void menuOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
 void menuOnDraw(PondCanvas& canvas, const UiPalette& pal,
                 const DawState& state, const AudioTelemetry& tel) {
     if (gMode == MENU_MODE_SAVE_NAME) {
-        ui::drawCard(canvas, pal, 8, 22, 224, 76, pal.cyan, 4);
-        canvas.setTextColor(pal.cyan);
-        canvas.drawString("SAVE PROJECT (/pond/)", 16, 28);
+        canvas.fillRect(6, 22, 2, 10, pal.cyan);
+        canvas.setTextColor(pal.text);
+        canvas.drawString("SAVE PROJECT", 12, 23);
+        canvas.setTextColor(pal.muted);
+        canvas.setTextDatum(top_right);
+        canvas.drawString("/pond/", SCREEN_W - 8, 23);
+        canvas.setTextDatum(top_left);
 
-        // Filename input box
-        canvas.fillRoundRect(16, 44, 208, 20, 3, pal.bg);
-        canvas.drawRoundRect(16, 44, 208, 20, 3, pal.amber);
+        // Clean flat filename input field
+        canvas.fillRect(8, 42, 224, 22, pal.card);
+        canvas.drawFastHLine(8, 63, 224, pal.amber);
         char line[32];
         snprintf(line, sizeof(line), "%s_", gNameBuf);
         canvas.setTextColor(pal.text);
-        canvas.drawString(line, 22, 50);
+        canvas.drawString(line, 14, 49);
         canvas.setTextColor(pal.muted);
-        canvas.drawString(".pnd", 196, 50);
+        canvas.setTextDatum(top_right);
+        canvas.drawString(".pnd", 226, 49);
+        canvas.setTextDatum(top_left);
 
-        canvas.setTextColor(pal.muted);
-        canvas.drawString("Type name  BS:Del", 16, 70);
         canvas.setTextColor(pal.mint);
-        canvas.drawString("ENT:Save", 124, 70);
+        canvas.drawString("ENT Save", 10, 76);
         canvas.setTextColor(pal.coral);
-        canvas.drawString("ESC:Back", 176, 70);
-        canvas.setTextColor(pal.muted);
-        canvas.drawString("a-z 0-9 - _  (Space = _)", 16, 83);
+        canvas.drawString("ESC Cancel", 80, 76);
     } else if (gMode == MENU_MODE_LOAD_LIST) {
         char hdr[36];
         snprintf(hdr, sizeof(hdr), "LOAD /pond/ (%d)", gProjCount);
-        canvas.setTextColor(pal.cyan);
-        canvas.drawString(hdr, 6, 20);
-        canvas.setTextColor(pal.muted);
-        canvas.drawString("ENT:Ld DEL:Rm ESC", 132, 20);
+        canvas.fillRect(4, 20, 2, 10, pal.cyan);
+        canvas.setTextColor(pal.text);
+        canvas.drawString(hdr, 10, 21);
+        canvas.drawFastHLine(4, 32, SCREEN_W - 8, pal.border);
 
-        const int listX = 4, listY = 31, listW = 232, rowH = 16;
+        const int listX = 4, listY = 35, listW = 232, rowH = 16;
         const bool hasScroll = (gProjCount > kLoadVisibleRows);
-        const int contentW = hasScroll ? (listW - 6) : listW;
+        const int contentW = hasScroll ? (listW - 5) : listW;
 
         for (int r = 0; r < kLoadVisibleRows; ++r) {
             int idx = gLoadScroll + r;
@@ -415,58 +415,59 @@ void menuOnDraw(PondCanvas& canvas, const UiPalette& pal,
             const bool armedDel = (idx == gDeleteArmedIdx);
             const bool isCur = (strcmp(gProjList[idx], state.projectName) == 0);
 
-            canvas.fillRoundRect(listX, ry, contentW, rowH - 1, 2,
-                                 armedDel ? pal.coral : (sel ? pal.border : pal.card));
-            if (sel) {
-                canvas.drawRoundRect(listX, ry, contentW, rowH - 1, 2,
-                                     armedDel ? pal.text : pal.cyan);
+            if (armedDel) {
+                canvas.fillRect(listX, ry, contentW, rowH - 1, pal.coral);
+            } else if (sel) {
+                canvas.fillRect(listX, ry, contentW, rowH - 1, pal.card);
+                canvas.fillRect(listX, ry, 2, rowH - 1, pal.cyan);
             }
 
             char rowLbl[32];
             snprintf(rowLbl, sizeof(rowLbl), "%s%s.pnd", isCur ? "* " : "  ", gProjList[idx]);
             canvas.setTextColor(armedDel ? pal.bg : (sel ? pal.text : pal.muted));
-            canvas.drawString(rowLbl, listX + 4, ry + 4);
+            canvas.drawString(rowLbl, listX + 6, ry + 4);
 
             if (sel) {
                 canvas.setTextColor(armedDel ? pal.bg : pal.amber);
-                canvas.drawString(armedDel ? "[DEL?]" : "[ENT]", listX + contentW - 38, ry + 4);
+                canvas.setTextDatum(top_right);
+                canvas.drawString(armedDel ? "DEL?" : ">", listX + contentW - 5, ry + 4);
+                canvas.setTextDatum(top_left);
             }
         }
 
         if (hasScroll) {
-            int sbX = listX + listW - 4;
+            int sbX = listX + listW - 2;
             int sbH = kLoadVisibleRows * rowH - 1;
-            canvas.fillRect(sbX, listY, 3, sbH, pal.bg);
+            canvas.drawFastVLine(sbX, listY, sbH, pal.border);
             int thumbH = (sbH * kLoadVisibleRows) / gProjCount;
             if (thumbH < 8) thumbH = 8;
             int maxTop = gProjCount - kLoadVisibleRows;
             int thumbY = listY + ((sbH - thumbH) * gLoadScroll) / (maxTop > 0 ? maxTop : 1);
-            canvas.fillRect(sbX, thumbY, 3, thumbH, pal.cyan);
+            canvas.fillRect(sbX - 1, thumbY, 2, thumbH, pal.cyan);
         }
     } else {
-        // Main scrollable Settings & File Menu (y = 20..95)
+        // Main scrollable Settings & File Menu (y = 20..97)
         MenuContext ctx = {const_cast<DawState*>(&state), nullptr};
-        ui::drawMenuList(canvas, pal, 4, 20, 232, 76,
+        ui::drawMenuList(canvas, pal, 4, 20, 232, 78,
                          kMenuItems, kMenuCount, gMainMenu, &ctx, pal.cyan, 15);
     }
 
-    // Bottom System Diagnostics & SD Status Card (y = 100..118)
-    ui::drawCard(canvas, pal, 4, 100, 232, 18, pal.border, 3);
+    // Minimal frameless System Diagnostics footer (separated by 1 px hairline)
+    canvas.drawFastHLine(4, 102, SCREEN_W - 8, pal.border);
     char sys[56];
     snprintf(sys, sizeof(sys), "DSP:%lu/%luu RAM:%luK SD:%s",
              static_cast<unsigned long>(tel.renderUs),
              static_cast<unsigned long>(tel.blockUs),
              static_cast<unsigned long>(tel.freeHeapBytes / 1024U),
              storage::isSdReady() ? "OK" : "--");
-    canvas.setTextColor(storage::isSdReady() ? pal.mint : pal.amber);
-    canvas.drawString(sys, 8, 105);
+    canvas.setTextColor(storage::isSdReady() ? pal.muted : pal.amber);
+    canvas.drawString(sys, 6, 108);
 
-    // Compact active project name tag on right of diagnostics bar
     char pTag[12];
     snprintf(pTag, sizeof(pTag), "%.8s", state.projectName);
-    canvas.setTextColor(pal.muted);
+    canvas.setTextColor(pal.cyan);
     canvas.setTextDatum(top_right);
-    canvas.drawString(pTag, 231, 105);
+    canvas.drawString(pTag, 234, 108);
     canvas.setTextDatum(top_left);
 }
 

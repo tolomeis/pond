@@ -67,41 +67,56 @@ void mixOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
         actions::showToast(state, othersMuted ? "SOLO OFF" : "SOLO ACTIVE", 800);
     }
 
-    if (in.keyPressed('o')) actions::toggleSyncMode(state, audio);
     if (in.keyPressed('[')) actions::adjustSwing(state, audio, -2);
     if (in.keyPressed(']')) actions::adjustSwing(state, audio, +2);
 }
 
 void mixOnDraw(PondCanvas& canvas, const UiPalette& pal,
                const DawState& state, const AudioTelemetry& tel) {
-    int stripW = 55, gap = 4, startX = 4;
+    // Open OP-1 4-channel mixer: flat strips separated by thin vertical hairlines (no loud boxes)
+    const int colW = SCREEN_W / NUM_TRACKS; // 60 px per channel
 
     for (int t = 0; t < NUM_TRACKS; ++t) {
-        int sx = startX + t * (stripW + gap);
-        int sy = 20, sh = 98;
+        int sx = t * colW;
         bool muted = state.tracks[t].muted;
         bool sel = (t == state.mixTrack);
         uint16_t col = trackColor(pal, t);
 
-        ui::drawCard(canvas, pal, sx, sy, stripW, sh,
-                     sel ? pal.text : (muted ? pal.border : col), 4);
+        if (t > 0) {
+            canvas.drawFastVLine(sx, 22, 94, pal.border);
+        }
 
-        canvas.setTextColor(muted ? pal.muted : col);
-        canvas.drawString(TRACK_FULL_NAMES[t], sx + 5, sy + 5);
+        // Sleek top indicator bar: bright & full-width on selected channel, muted thin bar otherwise
+        if (sel) {
+            canvas.fillRect(sx + 6, 20, colW - 12, 2, muted ? pal.muted : col);
+        } else {
+            canvas.drawFastHLine(sx + 14, 20, colW - 28, muted ? pal.border : col);
+        }
 
-        // Vertical Volume Fader + Live per-track trigger pulse bar
-        int fy = sy + 18, fh = 55;
-        ui::drawVerticalFader(canvas, pal, sx + 12, fy, 11, fh,
+        // Centered track label
+        canvas.setTextDatum(top_center);
+        canvas.setTextColor(muted ? pal.muted : (sel ? pal.text : col));
+        canvas.drawString(TRACK_FULL_NAMES[t], sx + colW / 2, 26);
+
+        // Tall OP-1 vertical fader + slim live activity meter beside it
+        int fy = 38, fh = 64;
+        ui::drawVerticalFader(canvas, pal, sx + 17, fy, 11, fh,
                               state.tracks[t].volume, muted ? pal.border : col);
-        ui::drawVerticalFader(canvas, pal, sx + 30, fy, 8, fh,
+        ui::drawVerticalFader(canvas, pal, sx + 36, fy, 5, fh,
                               static_cast<float>(tel.trackPulse[t]) / 255.0f, pal.mint);
 
-        // Mute / volume % badge at bottom of strip
+        // Crisp numeric volume / MUTE readout at bottom (no box/brackets)
         char mLbl[10];
-        snprintf(mLbl, sizeof(mLbl), muted ? "[%d]MUT" : "[%d]%2d%%",
-                 t + 1, static_cast<int>(state.tracks[t].volume * 99.0f));
-        ui::drawBadge(canvas, pal, sx + 6, sy + sh - 18, stripW - 12, 13,
-                      muted ? pal.coral : pal.bg, muted ? pal.bg : pal.text, mLbl, 2);
+        if (muted) {
+            snprintf(mLbl, sizeof(mLbl), "MUTE");
+            canvas.setTextColor(pal.coral);
+        } else {
+            snprintf(mLbl, sizeof(mLbl), "%d%%",
+                     static_cast<int>(state.tracks[t].volume * 100.0f + 0.5f));
+            canvas.setTextColor(sel ? pal.text : pal.muted);
+        }
+        canvas.drawString(mLbl, sx + colW / 2, 108);
+        canvas.setTextDatum(top_left);
     }
 }
 

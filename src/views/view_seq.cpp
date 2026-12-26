@@ -127,11 +127,11 @@ void seqOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
 
 void seqOnDraw(PondCanvas& canvas, const UiPalette& pal,
                const DawState& state, const AudioTelemetry& tel) {
-    // Top step inspector strip
+    // Clean top step inspector (no redundant key-hint clutter)
     const MelodicStep& cur = state.activePattern().melodic[state.seqTrack][state.seqStep];
     char nStr[8], info[48];
     formatMidiNote(cur.note, nStr, sizeof(nStr));
-    snprintf(info, sizeof(info), "P%u T%u S%02u %-3s G:%u%% %s%s",
+    snprintf(info, sizeof(info), "P%u  T%u  S%02u  %-3s  G:%u%%  %s%s",
              state.currentEditPattern + 1U,
              state.seqTrack + 1,
              state.seqStep + 1,
@@ -140,15 +140,13 @@ void seqOnDraw(PondCanvas& canvas, const UiPalette& pal,
              (cur.flags & STEP_ACCENT) ? "ACC " : "",
              (cur.flags & STEP_SLIDE)  ? "SLD"  : "");
 
-    canvas.fillRect(0, 18, SCREEN_W, 13, pal.bg);
     canvas.setTextColor(trackColor(pal, state.seqTrack));
-    canvas.drawString(info, 4, 21);
-    canvas.setTextColor(pal.muted);
-    canvas.drawString("Keys=Note", 180, 21);
+    canvas.drawString(info, 4, 20);
+    canvas.drawFastHLine(4, 30, SCREEN_W - 8, pal.border);
 
-    // 3 Melodic Tracks x 16 Steps
+    // 3 Melodic Tracks x 16 Steps (minimalist: no wire-mesh borders on empty cells)
     int gridX = 28;
-    int gridY = 33;
+    int gridY = 34;
     int cellW = 12;
     int cellH = 22;
 
@@ -156,10 +154,11 @@ void seqOnDraw(PondCanvas& canvas, const UiPalette& pal,
         int ry = gridY + t * (cellH + 3);
         uint16_t tCol = trackColor(pal, t);
         bool muted = state.tracks[t].muted;
+        bool selRow = (t == state.seqTrack);
 
-        canvas.fillRoundRect(2, ry + 2, 23, cellH - 4, 2, muted ? pal.border : tCol);
-        canvas.setTextColor(pal.bg);
-        canvas.drawString(TRACK_SHORT_NAMES[t], 7, ry + 7);
+        canvas.fillRect(4, ry + 3, 2, cellH - 6, muted ? pal.border : tCol);
+        canvas.setTextColor(muted ? pal.border : (selRow ? pal.text : pal.muted));
+        canvas.drawString(TRACK_SHORT_NAMES[t], 9, ry + 7);
 
         for (int s = 0; s < NUM_STEPS; ++s) {
             int px = gridX + s * cellW + (s / 4) * 3;
@@ -168,46 +167,52 @@ void seqOnDraw(PondCanvas& canvas, const UiPalette& pal,
             bool isCursor = (t == state.seqTrack && s == state.seqStep);
             bool isHead = (tel.playing && telemetryStep(tel) == s);
 
-            uint16_t bg = (s % 4 == 0) ? pal.card : pal.bg;
-            if (on) bg = muted ? pal.border : tCol;
-
-            canvas.fillRoundRect(px, ry, cellW - 1, cellH, 2, bg);
-
-            if (on && (ms.flags & STEP_ACCENT)) {
-                canvas.fillRect(px + 2, ry + 2, 3, 3, pal.text);
-            }
-            if (on && (ms.flags & STEP_SLIDE)) {
-                canvas.drawFastHLine(px + 2, ry + cellH - 3, cellW - 5, pal.text);
-            }
-
             if (on) {
+                canvas.fillRect(px, ry, cellW - 1, cellH, muted ? pal.border : tCol);
+                if (ms.flags & STEP_ACCENT) {
+                    canvas.fillRect(px + 2, ry + 2, 3, 2, pal.text);
+                }
+                if (ms.flags & STEP_SLIDE) {
+                    canvas.drawFastHLine(px + 2, ry + cellH - 3, cellW - 5, pal.text);
+                }
                 char sn[4];
                 formatMidiShort(ms.note, sn, sizeof(sn));
                 canvas.setTextColor(pal.bg);
                 canvas.drawString(sn, px + 1, ry + 7);
+            } else {
+                // Clean recessed tick instead of loud empty box
+                canvas.fillRect(px, ry, cellW - 1, cellH, (s % 4 == 0) ? pal.card : pal.bg);
+                canvas.drawFastHLine(px + 3, ry + cellH / 2, 5,
+                                     (s % 4 == 0) ? pal.muted : pal.border);
             }
 
             if (isCursor) {
-                canvas.drawRoundRect(px, ry, cellW - 1, cellH, 2, pal.text);
-                canvas.drawRect(px + 1, ry + 1, cellW - 3, cellH - 2, pal.amber);
+                canvas.drawRect(px, ry, cellW - 1, cellH, pal.text);
+                canvas.drawFastHLine(px + 1, ry + 1, cellW - 3, pal.amber);
             } else if (isHead) {
-                canvas.drawRoundRect(px, ry, cellW - 1, cellH, 2, pal.mint);
-            } else {
-                canvas.drawRoundRect(px, ry, cellW - 1, cellH, 2, pal.border);
+                canvas.drawFastHLine(px, ry, cellW - 1, pal.mint);
+                canvas.drawFastHLine(px, ry + cellH - 1, cellW - 1, pal.mint);
             }
         }
     }
 
-    // Compact 808 Drum reference strip at bottom of SEQ view
-    int dy = 109;
-    canvas.setTextColor(pal.coral);
-    canvas.drawString("DR", 6, dy + 1);
+    // Minimal 808 Drum reference strip at bottom of SEQ view
+    int dy = 110;
+    canvas.fillRect(4, dy, 2, 8, pal.coral);
+    canvas.setTextColor(pal.muted);
+    canvas.drawString("DR", 9, dy);
     for (int s = 0; s < NUM_STEPS; ++s) {
         int px = gridX + s * cellW + (s / 4) * 3;
         bool hit = state.activePattern().drumMask[s] != 0;
         bool isHead = (tel.playing && telemetryStep(tel) == s);
-        canvas.fillRect(px, dy, cellW - 1, 8, hit ? pal.coral : pal.card);
-        if (isHead) canvas.drawRect(px, dy, cellW - 1, 8, pal.text);
+        if (hit) {
+            canvas.fillRect(px, dy + 1, cellW - 1, 6, pal.coral);
+        } else {
+            canvas.fillRect(px + 4, dy + 3, 3, 2, (s % 4 == 0) ? pal.muted : pal.border);
+        }
+        if (isHead) {
+            canvas.drawFastHLine(px, dy, cellW - 1, pal.text);
+        }
     }
 }
 

@@ -9,6 +9,7 @@
 #include "ui_widgets.h"
 
 #include <stdio.h>
+#include <string.h>
 
 namespace pond {
 namespace views {
@@ -27,31 +28,34 @@ void drawPianoKeys(PondCanvas& canvas, const UiPalette& pal,
     int baseMidi = (state.octave + 1) * 12;
     int keyW = w / 15;
     int startX = x + (w - keyW * 15) / 2;
-    int blackH = (h * 58) / 100;
-    int blackW = (keyW * 64) / 100;
+    int blackH = (h * 56) / 100;
+    int blackW = (keyW * 62) / 100;
 
-    // Pass 1: White keys (C..B across 2 octaves + high C)
+    // Pass 1: Crisp flat OP-1 white keys (hairline outline for both dark & light FIELD themes)
     for (int i = 0; i < 15; ++i) {
         int midi = baseMidi + WHITE_OFFSETS[i];
         bool down = (midi >= 0 && midi < 128 && state.pressedNotes[midi]);
         int kx = startX + i * keyW;
-        canvas.fillRoundRect(kx, y, keyW - 1, h, 2, down ? pal.coral : pal.whiteKey);
+        canvas.fillRect(kx, y, keyW - 1, h, down ? pal.coral : pal.whiteKey);
+        if (pal.isLight && !down) {
+            canvas.drawRect(kx, y, keyW - 1, h, pal.border);
+        }
         if (i == 0 || i == 7 || i == 14) {
-            char cLbl[4];
+            char cLbl[6];
             snprintf(cLbl, sizeof(cLbl), "C%d", state.octave + (i / 7));
-            canvas.setTextColor(pal.bg);
+            canvas.setTextColor(down ? pal.bg : (pal.isLight ? pal.text : pal.bg));
             canvas.drawString(cLbl, kx + 2, y + h - 9);
         }
     }
 
-    // Pass 2: Black keys overlaid on top
+    // Pass 2: Flat black keys overlaid cleanly
     for (int i = 0; i < 14; ++i) {
         if (BLACK_AFTER[i] < 0) continue;
         int midi = baseMidi + BLACK_AFTER[i];
         bool down = (midi >= 0 && midi < 128 && state.pressedNotes[midi]);
         int bx = startX + (i + 1) * keyW - (blackW / 2) - 1;
-        canvas.fillRoundRect(bx, y, blackW, blackH, 2, down ? pal.cyan : pal.blackKey);
-        canvas.drawRoundRect(bx, y, blackW, blackH, 2, pal.bg);
+        canvas.fillRect(bx, y, blackW, blackH, down ? pal.cyan : pal.blackKey);
+        canvas.drawRect(bx, y, blackW, blackH, pal.bg);
     }
 }
 
@@ -68,13 +72,15 @@ void drawDrumPads(PondCanvas& canvas, const UiPalette& pal,
         int px = x + col * (padW + gap);
         int py = y + row * (padH + gap);
         bool hit = state.pressedNotes[DRUM_LANE_NOTES[i]] != 0;
+        uint16_t lCol = (i == 0) ? pal.coral : (i <= 2 ? pal.amber : (i <= 4 ? pal.cyan : pal.violet));
 
-        canvas.fillRoundRect(px, py, padW, padH, 3, hit ? pal.coral : pal.card);
-        canvas.drawRoundRect(px, py, padW, padH, 3, hit ? pal.amber : pal.border);
+        canvas.fillRect(px, py, padW, padH, hit ? lCol : pal.card);
+        canvas.drawRect(px, py, padW, padH, hit ? pal.text : pal.border);
+        if (!hit) canvas.drawFastHLine(px + 1, py + 1, padW - 2, lCol);
         canvas.setTextColor(hit ? pal.bg : pal.text);
-        canvas.drawString(DRUM_LANE_SHORT[i], px + 5, py + 4);
+        canvas.drawString(DRUM_LANE_SHORT[i], px + 5, py + 5);
         canvas.setTextColor(hit ? pal.bg : pal.muted);
-        canvas.drawString(PAD_KEYS[i], px + padW - 9, py + padH - 9);
+        canvas.drawString(PAD_KEYS[i], px + padW - 9, py + padH - 10);
     }
 }
 
@@ -203,52 +209,56 @@ void playOnDraw(PondCanvas& canvas, const UiPalette& pal,
     const TrackConfig& tr = state.tracks[state.activeTrack];
     uint16_t tCol = trackColor(pal, state.activeTrack);
 
-    // Left Card: Active Track, Engine, Patch, Octave, Last Note, Master Vol
-    int cx = 3, cy = 20, cw = 136, ch = 50;
-    ui::drawCard(canvas, pal, cx, cy, cw, ch, tCol, 4);
+    // Open borderless two-column header (y = 20..67), divided by a single 1 px hairline
+    canvas.drawFastVLine(141, 21, 45, pal.border);
+    canvas.drawFastHLine(4, 69, SCREEN_W - 8, pal.border);
 
-    ui::drawBadge(canvas, pal, cx + 4, cy + 4, 46, 12, tCol, pal.bg,
-                  TRACK_FULL_NAMES[state.activeTrack], 2);
+    // Left column: Track identity, engine, octave, last note, patch, and sleek volume slider
+    canvas.fillRect(4, 21, 2, 11, tCol);
+    canvas.setTextColor(tCol);
+    canvas.drawString(TRACK_FULL_NAMES[state.activeTrack], 9, 22);
 
     char buf[32];
+    canvas.setTextColor(engineColor(pal, tr.engine));
+    canvas.drawString(ENGINE_SHORT_NAMES[tr.engine], 60, 22);
+
     snprintf(buf, sizeof(buf), "O%d", state.octave);
     canvas.setTextColor(pal.muted);
-    canvas.drawString(buf, cx + 54, cy + 6);
-
-    canvas.setTextColor(engineColor(pal, tr.engine));
-    canvas.drawString(ENGINE_SHORT_NAMES[tr.engine], cx + 70, cy + 6);
+    canvas.drawString(buf, 96, 22);
 
     char noteStr[8];
     formatMidiNote(state.lastNote, noteStr, sizeof(noteStr));
-    ui::drawBadge(canvas, pal, cx + cw - 30, cy + 4, 26, 12, pal.bg, pal.amber, noteStr, 3);
+    canvas.setTextColor(pal.amber);
+    canvas.setTextDatum(top_right);
+    canvas.drawString(noteStr, 136, 22);
+    canvas.setTextDatum(top_left);
 
     formatPatchLabel(tr.engine, tr.patchIdx, buf, sizeof(buf));
+    if (strlen(buf) > 21) buf[21] = '\0';
     canvas.setTextColor(pal.text);
-    canvas.drawString(buf, cx + 5, cy + 21);
+    canvas.drawString(buf, 6, 37);
 
-    // Master Vol bar
-    canvas.setTextColor(pal.muted);
-    canvas.drawString("VOL", cx + 5, cy + 37);
-    int vx = cx + 27, vy = cy + 38, vw = 76, vh = 6;
-    canvas.fillRoundRect(vx, vy, vw, vh, 2, pal.bg);
-    int vFill = static_cast<int>(state.masterVol * (vw - 2));
-    if (vFill > 0) canvas.fillRoundRect(vx + 1, vy + 1, vFill, vh - 2, 1, pal.mint);
+    // Master Vol bar (OP-1 slim slider)
     snprintf(buf, sizeof(buf), "%d%%", static_cast<int>(state.masterVol * 100.0f + 0.5f));
-    canvas.setTextColor(pal.text);
-    canvas.drawString(buf, vx + vw + 4, cy + 37);
+    ui::drawLabeledParam(canvas, pal, 6, 52, 130, "VOL", buf,
+                         state.masterVol, true, pal.mint, false, 22, 26);
 
-    // Right Card: Live REC status, Swing readout, and Mini 16-Step activity preview
-    int rx = 143, ry = 20, rw = 94, rh = 50;
-    ui::drawCard(canvas, pal, rx, ry, rw, rh, state.liveRec ? pal.coral : pal.border, 4);
-
-    ui::drawBadge(canvas, pal, rx + 4, ry + 4, 44, 12,
-                  state.liveRec ? pal.coral : pal.bg,
-                  state.liveRec ? pal.bg : pal.muted,
-                  state.liveRec ? "REC ON" : "ENT:RC", 3);
+    // Right column: REC status dot, Swing, and clean 2x8 mini step strip
+    if (state.liveRec) {
+        canvas.fillCircle(150, 26, 3, pal.coral);
+        canvas.setTextColor(pal.coral);
+        canvas.drawString("REC", 157, 22);
+    } else {
+        canvas.drawPixel(150, 26, pal.muted);
+        canvas.setTextColor(pal.muted);
+        canvas.drawString("LIVE", 157, 22);
+    }
 
     snprintf(buf, sizeof(buf), "SW%u", state.swingPct);
-    canvas.setTextColor(pal.amber);
-    canvas.drawString(buf, rx + 53, ry + 6);
+    canvas.setTextColor(pal.muted);
+    canvas.setTextDatum(top_right);
+    canvas.drawString(buf, 235, 22);
+    canvas.setTextDatum(top_left);
 
     const Pattern& previewPat = (tel.playing && tel.playingPattern < NUM_PATTERNS)
         ? state.editBank.slots[tel.playingPattern]
@@ -257,21 +267,29 @@ void playOnDraw(PondCanvas& canvas, const UiPalette& pal,
     for (int s = 0; s < NUM_STEPS; ++s) {
         int col = s % 8;
         int row = s / 8;
-        int px = rx + 5 + col * 10 + (col >= 4 ? 3 : 0);
-        int py = ry + 21 + row * 12;
+        int px = 147 + col * 11 + (col >= 4 ? 3 : 0);
+        int py = 37 + row * 14;
         bool hasHit = (state.activeTrack < NUM_MELODIC_TRACKS)
             ? (previewPat.melodic[state.activeTrack][s].note > 0)
             : (previewPat.drumMask[s] != 0);
         bool isHead = (tel.playing && telemetryStep(tel) == s);
-        canvas.fillRect(px, py, 8, 9, hasHit ? tCol : pal.bg);
-        canvas.drawRect(px, py, 8, 9, isHead ? pal.text : pal.border);
+
+        if (hasHit) {
+            canvas.fillRect(px, py, 8, 9, tCol);
+        } else {
+            // Minimal dot tick for empty steps (brighter on beats 1/5/9/13)
+            canvas.fillRect(px + 3, py + 4, 2, 2, (s % 4 == 0) ? pal.muted : pal.border);
+        }
+        if (isHead) {
+            canvas.drawRect(px - 1, py - 1, 10, 11, pal.text);
+        }
     }
 
     // Bottom Playable Surface: Drum pads for Track 4, Piano keyboard for Tracks 1..3
     if (state.activeTrack == DRUM_TRACK) {
-        drawDrumPads(canvas, pal, 3, 74, 234, 44, state);
+        drawDrumPads(canvas, pal, 4, 73, 232, 45, state);
     } else {
-        drawPianoKeys(canvas, pal, 3, 74, 234, 44, state);
+        drawPianoKeys(canvas, pal, 4, 73, 232, 45, state);
     }
 }
 
