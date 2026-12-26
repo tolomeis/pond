@@ -26,8 +26,7 @@ if(NOT AMY_DIR)
         FetchContent_Declare(
             amy_synth
             GIT_REPOSITORY https://github.com/shorepine/amy.git
-            GIT_TAG        main
-            GIT_SHALLOW    TRUE
+            GIT_TAG        85903797b086025fb06b146ef9d2815eda24d4dc # 1.2.232, keep in sync with platformio.ini
         )
         FetchContent_MakeAvailable(amy_synth)
         set(AMY_DIR "${amy_synth_SOURCE_DIR}")
