@@ -110,8 +110,13 @@ void AudioEngine::configureSpeaker() {
     spk.magnification = 8;      // Exact ~1.0x unity pass-through in mono at setVolume(255) (16 would double & clip!)
     spk.task_pinned_core = 0;   // Keep M5Speaker's mixer OFF the PondAudio core (see above)
     spk.dma_buf_len = AMY_BLOCK_SIZE;
-    spk.dma_buf_count = 4;      // ~12 ms, rides out short UI/SD interruptions
+    spk.dma_buf_count = 3;
     M5Cardputer.Speaker.config(spk);
+    // Wake PondAudio the moment a buffer is free instead of polling once per 1 ms tick
+    M5Cardputer.Speaker.setBufferReleaseCallback(this, [](void* self, const void*, uint8_t) {
+        TaskHandle_t task = static_cast<AudioEngine*>(self)->_taskHandle;
+        if (task) xTaskNotifyGive(task);
+    });
     M5Cardputer.Speaker.begin();
     //M5Cardputer.Speaker.setVolume(static_cast<uint8_t>(_masterVol * 255.0f));
     // Leave M5Speaker at unity (255); Master Volume drives AMY's pre-clipper bus gain (`e.volume`)
@@ -471,14 +476,6 @@ uint8_t AudioEngine::voicesForTrack(uint8_t track) const {
     return (track == 1) ? 1 : ((track == 2) ? 2 : 4);
 }
 
-void AudioEngine::applyTrackLevel(uint8_t track) {
-    if (track >= NUM_TRACKS) return;
-    amy_event e = amy_default_event();
-    e.synth = synthChannelForTrack(track);
-    e.synth_level = _eff[track][P_VOLUME];
-    amy_add_event(&e);
-}
-
 void AudioEngine::applyMasterVolume() {
     // Perceptual curve (vol^1.5 * 1.4) applied in AMY's high-precision summing bus BEFORE
     // soft-clipping and smoothly sample-ramped across the block by AMY (zero clicks):
@@ -513,7 +510,7 @@ void AudioEngine::setBusEq(uint8_t bus, float lowDb, float midDb, float highDb) 
  *   - 258      : General MIDI 808 drum kit (loaded permanently on Synth 10)
  *
  * Sets `SYNTH_FLAGS_NO_NOTE_WARNINGS` so unmatched note-offs never write blocking UART logs from Core 0,
- * and restores `synth_level` so the mixer fader stays accurate across patch swaps.
+ * The mixer fader is applied to the track's bus in `busHook()`, so it is unaffected by patch swaps.
  */
 void AudioEngine::configureSynthTrack(uint8_t track, EngineType engine, uint8_t patchIdx) {
     if (track >= NUM_MELODIC_TRACKS) return;
@@ -556,7 +553,6 @@ void AudioEngine::configureSynthTrack(uint8_t track, EngineType engine, uint8_t 
     e.synth = synthCh;
     e.bus = track; // One AMY bus per track, for the FX sends
     e.synth_flags = SYNTH_FLAGS_NO_NOTE_WARNINGS;
-    e.synth_level = _eff[track][P_VOLUME];
     switch (engine) {
         case ENGINE_JUNO:
             e.num_voices = voices;
@@ -661,7 +657,6 @@ void AudioEngine::initAmy() {
         e.synth_flags = SYNTH_FLAGS_NOTES_VIA_MIDI | SYNTH_FLAGS_IGNORE_NOTE_OFFS |
                         SYNTH_FLAGS_NO_NOTE_WARNINGS;
         e.bus = DRUM_TRACK;
-        e.synth_level = _eff[DRUM_TRACK][P_VOLUME];
         amy_add_event(&e);
         setBusEq(DRUM_TRACK, 7.0f, -3.0f, -3.0f); // Punchy low end
     }
@@ -802,7 +797,7 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
                 amy_event e = amy_default_event();
                 e.synth = synthChannelForTrack(tr);
                 e.midi_note = cmd.note;
-                e.velocity = cmd.value; // Track mix level is handled via AMY `synth_level`
+                e.velocity = cmd.value; // Track mix level is applied in `busHook()`
                 amy_add_event(&e);
                 if (tr < NUM_MELODIC_TRACKS && voicesForTrack(tr) == 1) {
                     _monoLastNote[tr] = static_cast<int8_t>(cmd.note);
@@ -1075,7 +1070,6 @@ void AudioEngine::syncEffective(uint8_t track) {
 }
 
 void AudioEngine::applyParamGroups(uint8_t track, uint8_t groups) {
-    if (groups & PF_LEVEL) applyTrackLevel(track);
     if (track >= NUM_MELODIC_TRACKS) return;
     if (groups & PF_FILTER) {
         if (_tracks[track].filterOverride || (_modMask[track] & FILTER_KNOBS)) applyTrackFilter(track);
@@ -1161,6 +1155,22 @@ void AudioEngine::busHook(uint16_t bus, int32_t* buf, uint16_t len) {
     AudioEngine* self = sEngine;
     if (!self || bus >= NUM_TRACKS) return;
     if (bus == 0) self->_fx.beginBlock();
+
+    // Track level, eased over a few blocks and ramped per sample so faders and LFOs never click
+    float& gain = self->_busGain[bus];
+    const float target = self->_eff[bus][P_VOLUME];
+    const float start = gain;
+    gain = (fabsf(target - start) < 0.0005f) ? target : start + (target - start) * 0.4f;
+    constexpr float Q30 = 1073741824.0f;
+    const int32_t step = static_cast<int32_t>((gain - start) * Q30 / static_cast<float>(len));
+    for (int c = 0; c < AMY_NCHANS; ++c) {
+        int32_t g = static_cast<int32_t>(start * Q30);
+        for (int32_t* p = buf + c * len, * const end = p + len; p < end; ++p) {
+            *p = static_cast<int32_t>((static_cast<int64_t>(*p) * g) >> 30);
+            g += step;
+        }
+    }
+
     self->_fx.addSend(static_cast<uint8_t>(bus), buf, len, AMY_NCHANS, self->_eff[bus][P_DELAY_SEND], self->_eff[bus][P_REVERB_SEND]);
     if (bus == NUM_TRACKS - 1) {
         const float beats = DELAY_TIME_BEATS[static_cast<int>(self->_globals[P_DELAY_TIME - P_GLOBAL_FIRST])];
@@ -1280,7 +1290,7 @@ void AudioEngine::triggerStep(uint8_t step) {
                 _trackPortamento[t] = wantPortamento;
             }
 
-            // Trigger the new note on AMY (track mix level is handled independently by `synth_level`)
+            // Trigger the new note on AMY (track mix level is applied in `busHook()`)
             amy_event e = amy_default_event();
             e.synth = synthCh;
             e.midi_note = st.note;
@@ -1579,6 +1589,8 @@ void AudioEngine::applyTrackFilter(uint8_t track) {
 }
 
 int16_t* AudioEngine::renderOneBlock() {
+    const uint32_t t0 = platform::nowUs();
+
     // 1. Silence rerouted tracks, then drain all queued commands from the UI thread immediately
     releaseReroutedTracks();
     AudioCmd cmd;
@@ -1592,18 +1604,15 @@ int16_t* AudioEngine::renderOneBlock() {
     advanceSequencer(AMY_BLOCK_SIZE);
     tickModulation();
 
-    // 3. Render one 128-sample stereo AMY block and measure DSP time (`renderUs`).
+    // 3. Render one 128-sample AMY block.
     //    On ESP32 `amy_update()` runs AMY's dual-core render helper; on Linux `amy_update()`
     //    spins waiting on AMY's internal miniaudio thread, so we call `amy_simple_fill_buffer()`
     //    directly from our own real-time miniaudio callback!
-    uint32_t t0 = platform::nowUs();
 #ifdef POND_PLATFORM_LINUX
     int16_t* rendered = amy_simple_fill_buffer();
 #else
     int16_t* rendered = amy_update();
 #endif
-    uint32_t dt = platform::nowUs() - t0;
-
     // Snapshot any newly-loaded patch's factory osc 0 filter now that its deltas have settled
     for (uint8_t t = 0; t < NUM_MELODIC_TRACKS; ++t) {
         if (_pendingFilterSnapshot[t]) {
@@ -1611,10 +1620,10 @@ int16_t* AudioEngine::renderOneBlock() {
         }
     }
 
-    // Peak-hold with smooth exponential decay for readable DSP CPU load on GUI:
-    // spikes jump up instantly, then decay smoothly (~15/16 per block).
-    uint32_t prevUs = _telemetry.renderUs;
-    _telemetry.renderUs = (dt > prevUs) ? dt : ((prevUs * 15U + dt) / 16U);
+    // DSP load includes commands, sequencer and modulation. Held for ~1 s so the GUI can't miss a spike.
+    const uint32_t dt = platform::nowUs() - t0;
+    const uint32_t prevUs = _telemetry.renderUs;
+    _telemetry.renderUs = (dt > prevUs) ? dt : ((prevUs * 255U + dt) / 256U);
     if (_telemetry.bootStage < 4) _telemetry.bootStage = 4;
 
     if (!rendered) {
@@ -1660,46 +1669,37 @@ int16_t* AudioEngine::renderOneBlock() {
 void AudioEngine::audioTaskLoop() {
     initAmy();
 
-    uint8_t consecutiveBlocks = 0;
+    // M5Speaker queues one buffer behind the playing one and inserts silence as soon as that queue is
+    // empty, however full its DMA is. Two blocks per buffer give each refill a 5.8 ms deadline and let
+    // a slow block borrow time from its neighbour.
+    static_assert(AMY_NCHANS == 1, "patch_amy.py did not run");
+    static_assert(BLOCKS_PER_BUFFER * AMY_BLOCK_SIZE <= MAX_BLOCK_SAMPLES, "enlarge _audioRing");
+    uint8_t busyBuffers = 0;
+    bool started = false;
 
     while (true) {
-        // Pace to M5Speaker's 2-slot queue (at 128 samples = ~2.9 ms/block!)
-        // If 2 buffers are already queued for DMA, sleep 1 ms (1 tick) so IDLE can reset TWDT.
         if (M5Cardputer.Speaker.isPlaying(0) >= 2) {
-            consecutiveBlocks = 0;
-            vTaskDelay(1);
+            busyBuffers = 0;
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(10));
             continue;
         }
+        if (started && M5Cardputer.Speaker.isPlaying(0) == 0) _telemetry.dropouts = _telemetry.dropouts + 1;
 
-        // Safety watchdog yield if we ever render 8 blocks back-to-back without sleeping
-        if (++consecutiveBlocks >= 8) {
-            consecutiveBlocks = 0;
+        // Overloaded: let the idle task run now and then, or the watchdog resets the device
+        if (++busyBuffers >= 8) {
+            busyBuffers = 0;
             vTaskDelay(1);
         }
 
-        int16_t* rendered = renderOneBlock();
-        if (!rendered) {
-            vTaskDelay(1);
-            continue;
-        }
-
-        // `patch_amy.py` builds AMY in mono, where it swaps each pair of samples for its own I2S driver
-        static_assert(AMY_NCHANS == 1, "patch_amy.py did not run");
         int16_t* dst = _audioRing[_ringWriteIdx];
-        for (size_t i = 0; i < AMY_BLOCK_SIZE; ++i) dst[i] = rendered[i ^ 1U];
-
-        // Queue mono block to M5Speaker (128 int16 samples = 256 bytes)
-        M5Cardputer.Speaker.playRaw(
-            dst,
-            AMY_BLOCK_SIZE,
-            AMY_SAMPLE_RATE,
-            false,
-            1,
-            0,
-            false
-        );
-
-        // Advance to next ring buffer slot (0 -> 1 -> 2 -> 0)
+        for (size_t b = 0; b < BLOCKS_PER_BUFFER; ++b, dst += AMY_BLOCK_SIZE) {
+            const int16_t* rendered = renderOneBlock();
+            // In mono AMY swaps each pair of samples for its own I2S driver; swap them back
+            for (size_t i = 0; i < AMY_BLOCK_SIZE; ++i) dst[i] = rendered ? rendered[i ^ 1U] : 0;
+        }
+        M5Cardputer.Speaker.playRaw(_audioRing[_ringWriteIdx], BLOCKS_PER_BUFFER * AMY_BLOCK_SIZE,
+                                    AMY_SAMPLE_RATE, false, 1, 0, false);
+        started = true;
         _ringWriteIdx = (_ringWriteIdx + 1) % RING_SLOTS;
     }
 }

@@ -193,11 +193,8 @@ private:
     /** @brief Sets the 3-band EQ of one track's AMY bus. */
     static void setBusEq(uint8_t bus, float lowDb, float midDb, float highDb);
 
-    /** @brief AMY per-bus hook: collects the FX sends and mixes the wet signal into the last bus. */
+    /** @brief AMY per-bus hook: applies the track level, collects the FX sends and mixes the wet signal into the last bus. */
     static void busHook(uint16_t bus, int32_t* buf, uint16_t len);
-
-    /** @brief Sends the track's effective volume to AMY's per-synth mix level (`synth_level`). */
-    void applyTrackLevel(uint8_t track);
 
     /** @brief Maps `_masterVol` (0..1) through a perceptual curve into AMY's pre-clipper bus volume. */
     void applyMasterVolume();
@@ -295,6 +292,7 @@ private:
     float _lfoRandom[NUM_TRACKS] = {0};
     uint32_t _randomState = 0x2F6E2B1U;
     uint8_t _modTrack = 0;                 ///< Track handled by the next `tickModulation()`.
+    float _busGain[NUM_TRACKS] = {0};      ///< Track level reached at the end of the last block.
     FxBus _fx;
 
     uint16_t _bpm = 120;                   ///< Current sequencer tempo in beats per minute.
@@ -323,6 +321,7 @@ private:
     // M5Speaker.playRaw() queues a pointer to our buffer asynchronously (up to 2 queued buffers),
     // so using 3 rotating slots ensures Core 0 never overwrites a buffer while I2S DMA is still reading it.
     static constexpr size_t RING_SLOTS = 3;
+    static constexpr size_t BLOCKS_PER_BUFFER = 2;   ///< AMY blocks rendered per speaker buffer.
     int16_t _audioRing[RING_SLOTS][MAX_BLOCK_SAMPLES] = {};
     size_t _ringWriteIdx = 0;            ///< Next ring slot index (cycles 0 -> 1 -> 2 -> 0).
 #else

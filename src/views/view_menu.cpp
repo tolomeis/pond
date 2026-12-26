@@ -738,9 +738,10 @@ void menuOnDraw(PondCanvas& canvas, const UiPalette& pal,
     // Minimal frameless System Diagnostics footer (separated by 1 px hairline)
     canvas.drawFastHLine(4, 102, SCREEN_W - 8, pal.border);
     char sys[56];
-    snprintf(sys, sizeof(sys), "DSP:%lu/%luu RAM:%luK SD:%s",
+    snprintf(sys, sizeof(sys), "DSP:%lu/%lu X:%lu %luK SD:%s",
              static_cast<unsigned long>(tel.renderUs),
              static_cast<unsigned long>(tel.blockUs),
+             static_cast<unsigned long>(tel.dropouts),
              static_cast<unsigned long>(tel.freeHeapBytes / 1024U),
              storage::isSdReady() ? "OK" : "--");
     canvas.setTextColor(storage::isSdReady() ? pal.muted : pal.amber);

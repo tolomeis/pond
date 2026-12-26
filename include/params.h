@@ -47,7 +47,7 @@ static constexpr int GLOBAL_PARAM_COUNT = P_GLOBAL_END - P_GLOBAL_FIRST;
 
 enum ParamFlags : uint8_t {
     PF_NONE    = 0x00,
-    PF_LEVEL   = 0x01, ///< Applied through the track's AMY level
+    PF_LEVEL   = 0x01, ///< Applied to the track's bus in `AudioEngine::busHook()`
     PF_FILTER  = 0x02, ///< Part of the user filter override
     PF_ADSR    = 0x04, ///< Part of the user envelope override
     PF_LFO     = 0x08,
