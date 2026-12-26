@@ -30,6 +30,9 @@ custom_oscillator* oscillator();
  */
 bool configure(uint8_t track, EngineType engine, uint8_t voices, const float* params);
 
+/** @brief Ripples per second for a SPEED knob position. */
+float moveRate(float speed);
+
 /** @brief One sample of the analog oscillator pair without band-limiting (for drawing). */
 float analogWave(const float* params, float phase, float drift);
 

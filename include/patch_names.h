@@ -71,13 +71,12 @@ static inline void formatPatchLabel(EngineType engine, uint8_t patchIdx, char* o
             break;
         }
         case ENGINE_PIANO: {
-            static const char* const PIANO_NAMES[4] = {
+            static const char* const PIANO_NAMES[PIANO_PATCH_COUNT] = {
                 "P01 DX7 Piano",
                 "P02 DX7 E.Piano",
-                "P03 Juno Piano",
-                "P04 Grand (2v)"
+                "P03 Juno Piano"
             };
-            snprintf(out, outLen, "%s", PIANO_NAMES[patchIdx % 4]);
+            snprintf(out, outLen, "%s", PIANO_NAMES[patchIdx % PIANO_PATCH_COUNT]);
             break;
         }
         case ENGINE_ANALOG:

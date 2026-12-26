@@ -95,7 +95,11 @@ void formatParam(uint8_t id, float v, char* out, size_t outLen);
 /** @brief Name of a parameter as shown for `engine`; OSC knobs have engine-specific names. */
 const char* engineParamName(uint8_t engine, uint8_t id);
 
-/** @brief What an OSC knob does, in at most 16 characters ("" for other knobs). */
+/** @brief ANALOG `P_OSC1` positions of the pure triangle and saw (0 = sine, 1 = pulse; blends in between). */
+static constexpr float SHAPE_TRIANGLE = 0.3f;
+static constexpr float SHAPE_SAW = 0.65f;
+
+/** @brief What an OSC knob does, in at most 18 characters ("" for other knobs). */
 const char* engineParamHint(uint8_t engine, uint8_t id);
 
 /** @brief Like `formatParam()`, but aware of engine-specific knobs and LFO destinations. */

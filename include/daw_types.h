@@ -183,7 +183,7 @@ inline uint8_t midiConfigToOutFlags(const MidiConfig& m) {
 enum EngineType : uint8_t {
     ENGINE_JUNO = 0,  // Authentic Roland Juno-6 emulation (AMY patches 0..127)
     ENGINE_DX7,       // 6-operator Yamaha DX7 FM synth (AMY patches 128..255)
-    ENGINE_PIANO,     // Curated Piano bank (fast DX7/Juno pianos + 2v partial Grand)
+    ENGINE_PIANO,     // Curated Piano bank (fast DX7/Juno pianos)
     ENGINE_ANALOG,    // Pond's two-oscillator subtractive synth (`native_engines.h`)
     ENGINE_ADDITIVE,  // Pond's 48-harmonic synth (`native_engines.h`)
     ENGINE_DRUMS,     // Built-in TR-808 GM drum kit (AMY patch 258 on synth 10)
@@ -193,9 +193,11 @@ enum EngineType : uint8_t {
 /** @brief True for Pond's own engines, whose sound is fully described by the track's knobs. */
 inline bool isNativeEngine(EngineType e) { return e == ENGINE_ANALOG || e == ENGINE_ADDITIVE; }
 
+static constexpr uint8_t PIANO_PATCH_COUNT = 3;
+
 /** @brief Number of patches of a melodic engine. */
 inline uint8_t enginePatchCount(EngineType e) {
-    return (e == ENGINE_PIANO) ? 4 : (isNativeEngine(e) ? ENGINE_PRESET_COUNT : 128);
+    return (e == ENGINE_PIANO) ? PIANO_PATCH_COUNT : (isNativeEngine(e) ? ENGINE_PRESET_COUNT : 128);
 }
 
 /** @brief Bitmask flags for a single melodic sequencer step. */

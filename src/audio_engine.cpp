@@ -476,10 +476,6 @@ uint8_t AudioEngine::voicesForTrack(uint8_t track) const {
     if (track >= NUM_MELODIC_TRACKS) return 1;
     const TrackConfig& tr = _tracks[track];
     if (isNativeEngine(tr.engine)) return (track == 1) ? 1 : 4; // One cheap oscillator per voice
-    if (tr.engine == ENGINE_PIANO && (tr.patchIdx % 4) == 3) {
-        // Patch 256 (partial grand) uses 25 oscs/voice: T0=2v, T1=1v, T2=1v -> max 4*25 + 38 drums = 138 oscs
-        return (track == 0) ? 2 : 1;
-    }
     return (track == 1) ? 1 : ((track == 2) ? 2 : 4);
 }
 
@@ -513,7 +509,6 @@ void AudioEngine::setBusEq(uint8_t bus, float lowDb, float midDb, float highDb) 
  * AMY built-in patch number ranges:
  *   - 0..127   : Juno-6 analog polyphonic patches (`ENGINE_JUNO`)
  *   - 128..255 : Yamaha DX7 6-operator FM patches (`ENGINE_DX7`)
- *   - 256      : AMY additive `INTERP_PARTIALS` grand piano (25 oscs/voice; capped so all 3 tracks fit in `max_oscs`)
  *   - 258      : General MIDI 808 drum kit (loaded permanently on Synth 10)
  *
  * Sets `SYNTH_FLAGS_NO_NOTE_WARNINGS` so unmatched note-offs never write blocking UART logs from Core 0,
@@ -593,8 +588,8 @@ void AudioEngine::configureSynthTrack(uint8_t track, EngineType engine, uint8_t 
             e.patch_number = 128 + (patchIdx % 128);
             break;
         case ENGINE_PIANO:
-            // Curated 4-preset Piano bank: 3 fast FM/Juno pianos + 1 partial grand
-            switch (patchIdx % 4) {
+            // Curated Piano bank: fast FM/Juno pianos
+            switch (patchIdx % PIANO_PATCH_COUNT) {
                 case 0:
                     e.num_voices = voices;
                     e.patch_number = 128 + 7; // DX7 Piano (fast 6-op FM)
@@ -603,13 +598,9 @@ void AudioEngine::configureSynthTrack(uint8_t track, EngineType engine, uint8_t 
                     e.num_voices = voices;
                     e.patch_number = 128 + 10; // DX7 E.Piano 1 (Rhodes-like FM)
                     break;
-                case 2:
-                    e.num_voices = voices;
-                    e.patch_number = 7; // Juno Piano (warm analog)
-                    break;
                 default:
                     e.num_voices = voices;
-                    e.patch_number = 256; // AMY partial grand (T0=2v, T1/T2=1v -> at most 138 oscs)
+                    e.patch_number = 7; // Juno Piano (warm analog)
                     break;
             }
             break;
@@ -650,7 +641,7 @@ void AudioEngine::initAmy() {
     static bool customSet = false;
     if (!customSet) amy_set_custom(native::oscillator());
     customSet = true;
-    cfg.features.partials = 1; // Needed for patch 256 (2v Grand)
+    cfg.features.partials = 0; // Only the grand piano patch (256) used them; it needs too much RAM
 #ifndef POND_PLATFORM_LINUX
     // Split osc rendering across both cores (this task on Core 1 + AMY's helper on Core 0)
     cfg.platform.multicore = 1;
@@ -659,9 +650,8 @@ void AudioEngine::initAmy() {
     cfg.platform.multicore = 0;
 #endif
     cfg.platform.multithread = 0;
-    // Worst case is 38 drums + 4 partial-grand voices * 25 = 138. AMY needs each voice's
-    // oscs to be consecutive, so patch changes fragment the table: smaller caps drop grand voices.
-    // Oscs are allocated on use; an unused slot only costs ~10 bytes.
+    // Generous on purpose: AMY needs each voice's oscs to be consecutive, and patch changes
+    // fragment the table.
     cfg.max_buses = NUM_TRACKS;
     sEngine = this;
     cfg.amy_external_bus_postprocess_hook = &AudioEngine::busHook;
@@ -1564,7 +1554,7 @@ void AudioEngine::applyTrackAdsr(uint8_t track) {
 
     // Fallback check covers DX7 patches (including Piano presets 0 & 1) if edited before snapshot completes.
     const bool isDx7Fallback = (tr.engine == ENGINE_DX7) ||
-                               (tr.engine == ENGINE_PIANO && (tr.patchIdx % 4) <= 1);
+                               (tr.engine == ENGINE_PIANO && (tr.patchIdx % PIANO_PATCH_COUNT) <= 1);
     const bool useEg1 = _factoryAdsr[track].valid ? _factoryAdsr[track].useEg1 : isDx7Fallback;
 
     amy_event e = amy_default_event();

@@ -76,13 +76,41 @@ void drawKnobRow(PondCanvas& canvas, const UiPalette& pal, const DawState& state
                          paramNorm(id, v), active, col, focused, labelW, 32);
 }
 
-/** @brief Two cycles of the oscillators, the second one drifting by the detune amount. */
+/**
+ * @brief Clock of the OSC graphs. It only runs while sound is playing, so in silence the picture
+ *        changes when a knob does and never because of a redraw. Speeds are added up step by step,
+ *        so turning a speed knob doesn't make the picture jump either.
+ */
+struct GraphClock {
+    uint32_t lastMs = 0;
+    float drift = 0.0f;   // Cycles between the two analog oscillators
+    float ripple = 0.0f;  // Position of the additive MOVE wave
+    uint32_t grain = 1;   // Noise pattern
+};
+GraphClock gClock;
+
+void tickGraphClock(const float* osc, bool analog, bool sounding) {
+    const uint32_t now = platform::nowMs();
+    uint32_t ms = now - gClock.lastMs;
+    gClock.lastMs = now;
+    if (!sounding) return;
+    if (ms > 120) ms = 120; // First frame after a pause
+    const float dt = static_cast<float>(ms) * 0.001f;
+    if (analog) {
+        gClock.drift = fmodf(gClock.drift + dt * osc[2] * osc[2] * 1.5f, 1.0f);
+        gClock.grain += ms;
+    } else {
+        gClock.ripple = fmodf(gClock.ripple + dt * native::moveRate(osc[5]), 1.0f);
+    }
+}
+
+/** @brief Two cycles of the oscillators, the second one shifted by the detune amount. */
 void drawAnalogGraph(PondCanvas& canvas, const UiPalette& pal, int x, int y, int w, int h,
                      const float* osc, uint16_t col) {
     const int mid = y + h / 2;
     canvas.drawFastHLine(x, mid, w, pal.border);
-    const float drift = static_cast<float>(platform::nowMs() % 100000U) * 0.001f * osc[2] * osc[2] * 1.5f;
-    uint32_t grain = platform::nowMs() * 2654435761U + 1U;
+    const float drift = gClock.drift + osc[2] * osc[2] * 0.25f;
+    uint32_t grain = gClock.grain * 2654435761U | 1U;
     int prevY = mid;
     for (int i = 0; i < w; ++i) {
         float v = native::analogWave(osc, static_cast<float>(i) * 2.0f / static_cast<float>(w), drift);
@@ -106,7 +134,7 @@ void drawAdditiveGraph(PondCanvas& canvas, const UiPalette& pal, int x, int y, i
     float moving[6];
     memcpy(moving, osc, sizeof(moving));
     moving[3] = 0.0f; // Animate MOVE on the undamped spectrum, then compare with it half a second in
-    const float t = static_cast<float>(platform::nowMs() % 100000U) * 0.001f;
+    const float t = gClock.ripple / native::moveRate(osc[5]);
     native::additiveSpectrum(moving, t, native::HARMONICS, now);
     float top = 0.0f;
     for (int i = 0; i < BARS; ++i) if (now[i] > top) top = now[i];
@@ -219,7 +247,7 @@ void synthOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
 }
 
 void synthOnDraw(PondCanvas& canvas, const UiPalette& pal,
-                 const DawState& state, const AudioTelemetry& /*tel*/) {
+                 const DawState& state, const AudioTelemetry& tel) {
     const PageDef& page = currentPage(state);
     const uint8_t trIdx = shownTrack(state);
     const TrackConfig& tr = state.tracks[trIdx];
@@ -300,9 +328,13 @@ void synthOnDraw(PondCanvas& canvas, const UiPalette& pal,
     switch (pageIdx) {
         case SYNTH_PAGE_OSC:
             for (uint8_t i = 0; i < page.knobCount; ++i) {
+                // Grey out WIDTH until SHAPE reaches the pulse, and SPEED until something MOVEs
+                const bool idle = (tr.engine == ENGINE_ANALOG) ? (i == 1 && tr.p[P_OSC1] <= SHAPE_SAW)
+                                                              : (i == 5 && tr.p[P_OSC5] <= 0.0f);
                 drawKnobRow(canvas, pal, state, trIdx, page.knobs[i].id, 50 + i * 11, 128, 34,
-                            true, focus == i, rowCols[i]);
+                            true, focus == i, idle ? pal.border : rowCols[i]);
             }
+            tickGraphClock(&tr.p[P_OSC1], tr.engine == ENGINE_ANALOG, tel.peakL > 0.02f || tel.peakR > 0.02f);
             if (tr.engine == ENGINE_ANALOG) drawAnalogGraph(canvas, pal, 140, 51, 94, 65, &tr.p[P_OSC1], tCol);
             else drawAdditiveGraph(canvas, pal, 140, 51, 96, 65, &tr.p[P_OSC1], tCol);
             break;

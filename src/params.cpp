@@ -54,7 +54,7 @@ static_assert(sizeof(GLOBAL_DEFS) / sizeof(GLOBAL_DEFS[0]) == GLOBAL_PARAM_COUNT
 
 const char* const ANALOG_KNOBS[6] = {"SHAPE", "WIDTH", "DETUN", "SUB", "NOISE", "FENV"};
 const char* const ADDITIVE_KNOBS[6] = {"BRITE", "EVEN", "PEAK", "DAMP", "MOVE", "SPEED"};
-const char* const ANALOG_HINTS[6] = {"saw > pulse", "pulse width", "2nd osc detune", "octave below", "add noise", "filter envelope"};
+const char* const ANALOG_HINTS[6] = {"sin>tri>saw>pulse", "pulse width", "2nd osc detune", "octave below", "add noise", "filter envelope"};
 const char* const ADDITIVE_HINTS[6] = {"high harmonics", "0=hollow 1=full", "boost harmonic", "highs fade out", "ripple amount", "ripple speed"};
 
 struct EnginePreset {
@@ -67,14 +67,14 @@ struct EnginePreset {
 
 const EnginePreset ANALOG_PRESETS[ENGINE_PRESET_COUNT] = {
     //              SHAPE WID DET SUB NOI FENV            CUT RES   A   D   S   R
-    {"Fat Saw",    {  0,  0, 45, 25,  0, 25}, FLT_LPF24, 58, 12, {  4, 40, 75, 28}},
-    {"Acid Bass",  {  0,  0,  0,  0,  0, 60}, FLT_LPF24, 28, 62, {  0, 28, 40, 12}},
+    {"Fat Saw",    {  65,  0, 45, 25,  0, 25}, FLT_LPF24, 58, 12, {  4, 40, 75, 28}},
+    {"Acid Bass",  {  65,  0,  0,  0,  0, 60}, FLT_LPF24, 28, 62, {  0, 28, 40, 12}},
     {"PWM Pad",    {100, 25, 55, 20,  0, 10}, FLT_LPF24, 52,  8, { 55, 55, 85, 55}},
     {"Square Lead",{100,  0, 30,  0,  0, 20}, FLT_LPF24, 66, 15, {  3, 35, 80, 22}},
-    {"Sub Bass",   { 35,  0, 10, 85,  0, 30}, FLT_LPF24, 26, 10, {  2, 35, 80, 15}},
-    {"Pluck",      { 60, 30, 35,  0,  4, 65}, FLT_LPF24, 24, 30, {  0, 32,  0, 30}},
-    {"Brass",      { 15,  0, 40,  0,  0, 45}, FLT_LPF24, 36, 10, { 18, 45, 75, 25}},
-    {"Wind",       {  0,  0, 60,  0, 90,  0}, FLT_BPF,   55, 45, { 65, 60, 80, 65}},
+    {"Sub Bass",   { 30,  0, 10, 85,  0, 30}, FLT_LPF24, 26, 10, {  2, 35, 80, 15}},
+    {"Pluck",      { 85, 30, 35,  0,  4, 65}, FLT_LPF24, 24, 30, {  0, 32,  0, 30}},
+    {"Brass",      { 70,  0, 40,  0,  0, 45}, FLT_LPF24, 36, 10, { 18, 45, 75, 25}},
+    {"Wind",       {  65,  0, 60,  0, 90,  0}, FLT_BPF,   55, 45, { 65, 60, 80, 65}},
 };
 const EnginePreset ADDITIVE_PRESETS[ENGINE_PRESET_COUNT] = {
     //              BRI EVE PEK DMP MOV SPD              CUT RES   A   D   S   R
@@ -113,6 +113,11 @@ const char* engineParamHint(uint8_t engine, uint8_t id) {
 void formatEngineParam(uint8_t engine, uint8_t id, float v, char* out, size_t outLen) {
     if (id == P_LFO_DEST && v >= LFO_DEST_FIRST_OSC) {
         snprintf(out, outLen, "%s", engineParamName(engine, LFO_DEST_PARAM[static_cast<int>(clampParam(id, v))]));
+    } else if (engine == ENGINE_ANALOG && id == P_OSC1) {
+        // Pure waves by name, blends as "from>to"
+        const bool sine = v < 0.01f, tri = fabsf(v - SHAPE_TRIANGLE) < 0.01f, sawtooth = fabsf(v - SHAPE_SAW) < 0.01f;
+        snprintf(out, outLen, "%s", sine ? "SINE" : tri ? "TRI" : sawtooth ? "SAW" : v > 0.99f ? "PULSE"
+                                    : v < SHAPE_TRIANGLE ? "SI>TR" : v < SHAPE_SAW ? "TR>SA" : "SA>PU");
     } else if (engine == ENGINE_ANALOG && id == P_OSC2) {
         snprintf(out, outLen, "%d%%", static_cast<int>(50.5f - 45.0f * v)); // Real pulse width
     } else if (engine == ENGINE_ANALOG && id == P_OSC3) {

@@ -95,6 +95,36 @@ inline float saw(uint32_t phase, float dt, float invDt) {
     return v;
 }
 
+/** @brief How much of each basic wave a SHAPE position contains. */
+struct Mix { float sine, tri, saw, pulse; };
+
+/** @brief sine -> triangle -> saw -> pulse, cross-faded. `pulse` subtracts a second saw from the first. */
+inline Mix mixOf(float shape) {
+    if (shape < SHAPE_TRIANGLE) {
+        const float t = shape / SHAPE_TRIANGLE;
+        return {1.0f - t, t, 0.0f, 0.0f};
+    }
+    if (shape < SHAPE_SAW) {
+        const float t = (shape - SHAPE_TRIANGLE) / (SHAPE_SAW - SHAPE_TRIANGLE);
+        return {0.0f, 1.0f - t, t, 0.0f};
+    }
+    return {0.0f, 0.0f, 1.0f, (shape - SHAPE_SAW) / (1.0f - SHAPE_SAW)};
+}
+
+constexpr float SOFT_GAIN = 1.4f; // Sine and triangle have few harmonics: keep them as loud as the saw
+
+/** @brief Sine + triangle part, in phase with the saw's fundamental. `t` = cycles, 0..1. */
+inline float softWave(const Mix& m, float t) {
+    float v = 0.0f;
+    if (m.sine > 0.0f) v -= m.sine * fastSin(t);
+    if (m.tri > 0.0f) {
+        float u = t + 0.25f;
+        if (u >= 1.0f) u -= 1.0f;
+        v += m.tri * (4.0f * fabsf(u - 0.5f) - 1.0f);
+    }
+    return v * SOFT_GAIN;
+}
+
 inline float detuneRatio(float knob) { return 1.0f + knob * knob * 0.03f; } // Up to ~51 cents
 
 inline float widthOf(float knob) { return 0.5f - 0.45f * knob; }
@@ -184,7 +214,11 @@ SAMPLE renderAdditive(Voice& v, const Track& tr, SAMPLE* buf, uint32_t step, flo
 SAMPLE renderAnalog(Voice& v, const Track& tr, SAMPLE* buf, float freq, uint32_t step, float amp, float ampStep) {
     const float* p = tr.params;
     constexpr float INV = 1.0f / BLOCK;
-    const float shapeStep = (p[0] - v.shape) * INV;
+    constexpr float FRAC = 1.0f / 16777216.0f;
+    Mix mix = mixOf(v.shape);
+    const Mix end = mixOf(p[0]);
+    const Mix inc = {(end.sine - mix.sine) * INV, (end.tri - mix.tri) * INV,
+                     (end.saw - mix.saw) * INV, (end.pulse - mix.pulse) * INV};
     const float subStep = (p[3] - v.sub) * INV;
     const float noiseStep = (p[4] * p[4] - v.noiseLevel) * INV;
     v.width += (widthOf(p[1]) - v.width) * 0.25f;
@@ -198,16 +232,20 @@ SAMPLE renderAnalog(Voice& v, const Track& tr, SAMPLE* buf, float freq, uint32_t
     const float inv2 = 1.0f / dt2;
     const float dtSub = dt * 0.5f;
     const float invSub = inv * 2.0f;
-    const bool pulse = v.shape > 0.001f || p[0] > 0.001f;
+    const bool soft = mix.sine + mix.tri + end.sine + end.tri > 0.001f;
+    const bool hard = mix.saw + end.saw > 0.001f;
+    const bool pulse = mix.pulse + end.pulse > 0.001f;
     const bool sub = v.sub > 0.001f || p[3] > 0.001f;
 
-    float shape = v.shape, subLevel = v.sub, noiseLevel = v.noiseLevel;
+    float subLevel = v.sub, noiseLevel = v.noiseLevel;
     uint32_t noise = v.noise;
     SAMPLE peak = 0;
     for (int i = 0; i < BLOCK; ++i) {
-        // Two saws half a pulse apart subtract into a pulse wave, so SHAPE morphs saw -> pulse
-        float x = saw(v.phase1, dt, inv) + saw(v.phase2, dt2, inv2);
-        if (pulse) x -= shape * (saw(v.phase1 + offset, dt, inv) + saw(v.phase2 + offset, dt2, inv2));
+        float x = 0.0f;
+        if (hard) x += mix.saw * (saw(v.phase1, dt, inv) + saw(v.phase2, dt2, inv2));
+        if (soft) x += softWave(mix, static_cast<float>(v.phase1 >> 8) * FRAC) + softWave(mix, static_cast<float>(v.phase2 >> 8) * FRAC);
+        // Two saws one pulse width apart subtract into a pulse wave
+        if (pulse) x -= mix.pulse * (saw(v.phase1 + offset, dt, inv) + saw(v.phase2 + offset, dt2, inv2));
         if (sub) x += subLevel * 1.4f * (saw(v.phaseSub, dtSub, invSub) - saw(v.phaseSub + 0x80000000U, dtSub, invSub));
         noise ^= noise << 13;
         noise ^= noise >> 17;
@@ -221,7 +259,10 @@ SAMPLE renderAnalog(Voice& v, const Track& tr, SAMPLE* buf, float freq, uint32_t
         v.phase1 += step;
         v.phase2 += step2;
         v.phaseSub += step >> 1;
-        shape += shapeStep;
+        mix.sine += inc.sine;
+        mix.tri += inc.tri;
+        mix.saw += inc.saw;
+        mix.pulse += inc.pulse;
         subLevel += subStep;
         noiseLevel += noiseStep;
         amp += ampStep;
@@ -355,10 +396,15 @@ bool configure(uint8_t track, EngineType engine, uint8_t voices, const float* pa
 float analogWave(const float* p, float phase, float drift) {
     auto ramp = [](float x) { return 2.0f * (x - floorf(x)) - 1.0f; };
     const float w = widthOf(p[1]);
-    float v = ramp(phase) + ramp(phase + drift) - p[0] * (ramp(phase + w) + ramp(phase + drift + w));
+    auto unit = [](float x) { return x - floorf(x); };
+    const Mix m = mixOf(p[0]);
+    float v = m.saw * (ramp(phase) + ramp(phase + drift)) - m.pulse * (ramp(phase + w) + ramp(phase + drift + w));
+    v += softWave(m, unit(phase)) + softWave(m, unit(phase + drift));
     v += p[3] * 1.4f * (ramp(phase * 0.5f) - ramp(phase * 0.5f + 0.5f));
     return v * 0.3f;
 }
+
+float moveRate(float speed) { return 0.05f * fastExp2(speed * 7.0f); }
 
 void additiveSpectrum(const float* p, float age, int count, float* out) {
     initLogs();
@@ -367,7 +413,7 @@ void additiveSpectrum(const float* p, float age, int count, float* out) {
     const float center = peak * 5.0f; // In octaves above the fundamental
     const float peakGain = (peak > 0.125f ? 1.0f : peak * 8.0f) * 6.0f;
     const float fade = age * damp * damp * 4.0f;
-    const float ripple = age * 0.05f * fastExp2(speed * 7.0f);
+    const float ripple = age * moveRate(speed);
     float sum = 0.0f, power = 0.0f;
     for (int h = 0; h < count; ++h) {
         const float oct = gLog2[h];
