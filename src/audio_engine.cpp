@@ -1,7 +1,7 @@
 /**
  * @file audio_engine.cpp
  * @brief Core 0 real-time audio engine implementation: AMY setup, command dispatch,
- *        sample-accurate 4-track sequencer, PO-SYNC clock generator, and I2S DMA output.
+ *        sample-accurate 4-track sequencer, and I2S DMA output.
  *
  * Key concepts for reading this file:
  *   1. AMY event model: You never call "playNote()" directly inside AMY. Instead you create
@@ -110,37 +110,7 @@ void AudioEngine::configureSpeaker() {
     M5Cardputer.Speaker.setAllChannelVolume(255);
     M5Cardputer.Speaker.setChannelVolume(0, 255);
 }
-
-void AudioEngine::syncRiseCb(void* arg) {
-    AudioEngine* self = static_cast<AudioEngine*>(arg);
-    if (self->_syncMode == SYNC_PO_G1 && self->_playing) {
-        digitalWrite(PO_SYNC_GPIO_PIN, HIGH);
-        self->_telemetry.syncPulseHigh = true;
-        if (self->_syncFallTimer) {
-            esp_timer_stop(self->_syncFallTimer);
-            esp_timer_start_once(self->_syncFallTimer, SYNC_PULSE_WIDTH_US);
-        }
-    }
-}
-
-void AudioEngine::syncFallCb(void* arg) {
-    AudioEngine* self = static_cast<AudioEngine*>(arg);
-    digitalWrite(PO_SYNC_GPIO_PIN, LOW);
-    self->_telemetry.syncPulseHigh = false;
-}
 #endif // !POND_PLATFORM_LINUX
-
-void AudioEngine::clearSyncPulse() {
-#ifndef POND_PLATFORM_LINUX
-    if (_syncRiseTimer) esp_timer_stop(_syncRiseTimer);
-    if (_syncFallTimer) esp_timer_stop(_syncFallTimer);
-    _telemetry.syncPulseHigh = false;
-    digitalWrite(PO_SYNC_GPIO_PIN, LOW);
-#else
-    _syncPulseBlocksLeft = 0;
-    _telemetry.syncPulseHigh = false;
-#endif
-}
 
 /**
  * @brief Initializes audio engine state and starts the platform audio thread/callback.
@@ -159,29 +129,13 @@ bool AudioEngine::begin(const DawState& initialState) {
     _bpm = initialState.bpm;
     _swingPct = initialState.swingPct;
     _masterVol = initialState.masterVol;
-    _syncMode = initialState.syncMode;
 
     _cmdQueue.clear();
     _telemetry.blockUs = (uint32_t)((1000000ULL * AMY_BLOCK_SIZE) / AMY_SAMPLE_RATE);
     _telemetry.bootStage = 0;
 
 #ifndef POND_PLATFORM_LINUX
-    // Configure Grove Port A G1 as low-idle digital PO-SYNC trigger output + hardware timers
-    pinMode(PO_SYNC_GPIO_PIN, OUTPUT);
-    digitalWrite(PO_SYNC_GPIO_PIN, LOW);
-
-    esp_timer_create_args_t riseArgs = {};
-    riseArgs.callback = &AudioEngine::syncRiseCb;
-    riseArgs.arg = this;
-    riseArgs.name = "po_rise";
-    esp_timer_create(&riseArgs, &_syncRiseTimer);
-
-    esp_timer_create_args_t fallArgs = {};
-    fallArgs.callback = &AudioEngine::syncFallCb;
-    fallArgs.arg = this;
-    fallArgs.name = "po_fall";
-    esp_timer_create(&fallArgs, &_syncFallTimer);
-
+    // Grove Port A (G1/G2) is left untouched here so it stays dedicated to UART MIDI.
     configureSpeaker();
     _initialized = true;
 
@@ -379,13 +333,6 @@ void AudioEngine::setSwing(uint8_t swingPct) {
     AudioCmd c = {};
     c.type = CMD_SET_SWING;
     c.paramB = swingPct;
-    sendCmd(c);
-}
-
-void AudioEngine::setSyncMode(SyncMode mode) {
-    AudioCmd c = {};
-    c.type = CMD_SET_SYNC_MODE;
-    c.paramA = static_cast<uint8_t>(mode);
     sendCmd(c);
 }
 
@@ -927,15 +874,6 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
             }
             break;
         }
-        case CMD_SET_SYNC_MODE: {
-            if (cmd.paramA >= SYNC_COUNT) break;
-            SyncMode mode = static_cast<SyncMode>(cmd.paramA);
-            if (mode == SYNC_OFF) {
-                clearSyncPulse();
-            }
-            _syncMode = mode;
-            break;
-        }
         case CMD_TRANSPORT_SET: {
             // Explicit play/stop prevents UI <-> audio transport desync even if a command is dropped
             bool wantPlay = (cmd.paramA != 0);
@@ -954,7 +892,6 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
                 advancePattern(false, false);
                 triggerStep(0);
             } else {
-                clearSyncPulse();
                 _telemetry.stepPos = packStepPos(_currentStep, 0);
                 for (uint8_t t = 0; t < NUM_MELODIC_TRACKS; ++t) {
                     releaseSeqNote(t);
@@ -971,7 +908,6 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
             _telemetry.stepPos = packStepPos(0, 0);
             memset(_recSkipMelodic, 0, sizeof(_recSkipMelodic));
             memset(_recSkipDrum, 0, sizeof(_recSkipDrum));
-            clearSyncPulse();
             for (uint8_t t = 0; t < NUM_MELODIC_TRACKS; ++t) {
                 releaseSeqNote(t);
             }
@@ -1111,7 +1047,7 @@ void AudioEngine::advancePattern(bool advance, bool loop) {
 }
 
 /**
- * @brief Triggers all melodic notes, drum hits, and PO-SYNC clock pulses scheduled on `step` (0..15).
+ * @brief Triggers all melodic notes and drum hits scheduled on `step` (0..15).
  */
 void AudioEngine::triggerStep(uint8_t step) {
     _telemetry.stepPos = packStepPos(step, 0);
@@ -1228,23 +1164,6 @@ void AudioEngine::triggerStep(uint8_t step) {
             _telemetry.trackPulse[DRUM_TRACK] = anyAccent ? 255 : 195;
         }
     }
-
-    // -------------------------------------------------------------------------
-    // Grove G1 PO-SYNC Trigger (Pocket Operator / Korg Volca 2 PPQN standard)
-    // -------------------------------------------------------------------------
-#ifndef POND_PLATFORM_LINUX
-    // Delayed by `SYNC_AUDIO_LATENCY_US` (~12 ms) via hardware `esp_timer` to line up with the
-    // speaker/jack DMA audio, then held HIGH for an exact jitter-free `2.50 ms`.
-    if ((_syncMode == SYNC_PO_G1) && ((step & 1) == 0) && _syncRiseTimer) {
-        esp_timer_stop(_syncRiseTimer);
-        esp_timer_start_once(_syncRiseTimer, SYNC_AUDIO_LATENCY_US);
-    }
-#else
-    if ((_syncMode == SYNC_PO_G1) && ((step & 1) == 0)) {
-        _syncPulseBlocksLeft = 6; // ~17 ms visual flash for the top-bar 'P' indicator on desktop
-        _telemetry.syncPulseHigh = true;
-    }
-#endif
 }
 
 /**
@@ -1448,15 +1367,7 @@ int16_t* AudioEngine::renderOneBlock() {
         applyCmd(cmd);
     }
 
-#ifdef POND_PLATFORM_LINUX
-    if (_syncPulseBlocksLeft > 0) {
-        if (--_syncPulseBlocksLeft == 0) {
-            _telemetry.syncPulseHigh = false;
-        }
-    }
-#endif
-
-    // 2. Advance block-quantized 4-track sequencer (with swing, gates, and sync)
+    // 2. Advance block-quantized 4-track sequencer (with swing and gates)
     //    and SEQ audition preview auto-release timers (active even when transport is stopped)
     advancePreviewGates(AMY_BLOCK_SIZE);
     advanceSequencer(AMY_BLOCK_SIZE);

@@ -6,7 +6,7 @@
  *   - Core 1 (Arduino `loop()`): scans the keyboard, edits UI state (`DawState`),
  *     draws the LCD, and enqueues lightweight `AudioCmd` messages into `_cmdQueue`.
  *   - Core 0 (`PondAudio` FreeRTOS task): owns all AMY calls, the block-quantized (2.9 ms)
- *     4-track sequencer, the ES8311/I2S mono speaker handoff, and Grove G1 PO-SYNC trigger.
+ *     4-track sequencer, and the ES8311/I2S mono speaker handoff.
  *
  * Because only Core 0 ever mutates AMY state or the sequencer's copy of the pattern,
  * there are NO audio-path mutexes—commands arrive through a non-blocking FreeRTOS queue.
@@ -17,7 +17,6 @@
 #include "daw_types.h"
 #include "spsc_queue.h"
 #ifndef POND_PLATFORM_LINUX
-#include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #endif
@@ -95,9 +94,6 @@ public:
     /** @brief Sets 16th-note shuffle/swing percentage (50 = straight, up to 75 = heavy swing). */
     void setSwing(uint8_t swingPct);
 
-    /** @brief Toggles external Grove G1 PO-SYNC clock output (`SYNC_OFF` / `SYNC_PO_G1`). */
-    void setSyncMode(SyncMode mode);
-
     /** @brief Explicitly sets sequencer transport state (true = play from step 0, false = stop). */
     void setTransport(bool play);
 
@@ -145,12 +141,6 @@ private:
     /** @brief Static FreeRTOS task trampoline that casts `arg` back to `AudioEngine*`. */
     static void audioTaskEntry(void* arg);
 
-    /** @brief `esp_timer` callback: drives Grove G1 HIGH after audio buffer delay and arms the 2.5 ms fall timer. */
-    static void syncRiseCb(void* arg);
-
-    /** @brief `esp_timer` callback: drives Grove G1 LOW exactly 2.5 ms after the rising edge. */
-    static void syncFallCb(void* arg);
-
     /** @brief Infinite Core 0 audio loop: drain commands -> step sequencer -> render AMY -> push I2S. */
     void audioTaskLoop();
 
@@ -166,9 +156,6 @@ private:
 
     /** @brief Shared per-block DSP step: drains commands, ticks sequencer, renders 1 AMY block, updates telemetry. */
     int16_t* renderOneBlock();
-
-    /** @brief Stops pending sync timers, drives Grove G1 LOW, and clears telemetry pulse state. */
-    void clearSyncPulse();
 
     /** @brief Initializes AMY inside the Core 0 task, loads the 808 kit + 3 synth tracks, and plays the boot chime. */
     void initAmy();
@@ -209,7 +196,7 @@ private:
     /** @brief Advances the drift-free sequencer clock and melodic note gates by `samplesRendered` frames. */
     void advanceSequencer(uint32_t samplesRendered);
 
-    /** @brief Fires all melodic notes, drum hits, and (if enabled) Grove G1 PO-SYNC pulse for `step` (0..15). */
+    /** @brief Fires all melodic notes and drum hits scheduled for `step` (0..15). */
     void triggerStep(uint8_t step);
 
     /** @brief Advances to the next pattern in the bank, if enabled. */
@@ -249,19 +236,12 @@ private:
         bool valid = false;
     };
 
-    // Grove G1 PO-SYNC timing constants (aligned to M5Speaker's ~12 ms DMA/queue pipeline)
-    static constexpr uint64_t SYNC_AUDIO_LATENCY_US = 12000ULL; ///< Delays rising edge to match heard audio.
-    static constexpr uint64_t SYNC_PULSE_WIDTH_US   = 2500ULL;  ///< Exact 2.50 ms trigger width (zero jitter).
-
     SpscQueue<AudioCmd, 128> _cmdQueue;    ///< Wait-free SPSC queue carrying `AudioCmd` from UI -> Audio.
     bool _initialized = false;             ///< True once `begin()` has initialized the engine.
 #ifndef POND_PLATFORM_LINUX
     TaskHandle_t _taskHandle = nullptr;    ///< Handle to the pinned `PondAudio` FreeRTOS task.
-    esp_timer_handle_t _syncRiseTimer = nullptr; ///< Delays G1 rising edge by `SYNC_AUDIO_LATENCY_US`.
-    esp_timer_handle_t _syncFallTimer = nullptr; ///< Ends G1 pulse exactly `SYNC_PULSE_WIDTH_US` later.
 #else
     void* _maDevice = nullptr;             ///< Heap-allocated `ma_device*` for Linux audio playback.
-    uint8_t _syncPulseBlocksLeft = 0;      ///< Visual PO-SYNC pulse hold on desktop telemetry.
 #endif
     AudioTelemetry _telemetry = {};        ///< Shared volatile telemetry written by Audio, read by UI.
 
@@ -279,7 +259,6 @@ private:
     uint16_t _bpm = 120;                   ///< Current sequencer tempo in beats per minute.
     uint8_t _swingPct = 50;                ///< Swing ratio (50 = straight 50/50, 66 = triplet swing).
     float _masterVol = 0.40f;              ///< Master output volume [0.0, 1.0] (drives AMY pre-clipper bus gain).
-    volatile SyncMode _syncMode = SYNC_OFF;///< External Grove G1 PO-SYNC mode (read by `esp_timer` callback).
     volatile bool _playing = false;        ///< True while the 16-step sequencer transport is running.
 
     uint8_t _currentStep = 0;              ///< Currently playing sequencer step (0..15).

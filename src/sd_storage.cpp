@@ -40,7 +40,7 @@ struct PondProjectFile {
     uint16_t structSize;        ///< `sizeof(PondProjectFile)` sanity check
     uint16_t bpm;
     uint8_t swingPct;
-    uint8_t syncMode;
+    uint8_t reserved0;          ///< Legacy syncMode slot kept reserved so `.pnd` size stays compatible
     uint8_t loopSinglePattern;
     uint8_t currentEditPattern;
     uint8_t currentPlayPattern;
@@ -201,7 +201,6 @@ bool saveProject(const DawState& state, const char* name) {
     proj.structSize = static_cast<uint16_t>(sizeof(PondProjectFile));
     proj.bpm = state.bpm;
     proj.swingPct = state.swingPct;
-    proj.syncMode = static_cast<uint8_t>(state.syncMode);
     proj.loopSinglePattern = state.loopSinglePattern ? 1U : 0U;
     proj.currentEditPattern = state.currentEditPattern;
     proj.currentPlayPattern = state.currentPlayPattern;
@@ -283,9 +282,6 @@ bool loadProject(DawState& state, AudioEngine& audio, const char* name) {
     // Restore clamped globals into Core 1 DawState
     state.bpm = (proj.bpm < 40) ? 40 : (proj.bpm > 240 ? 240 : proj.bpm);
     state.swingPct = (proj.swingPct < 50) ? 50 : (proj.swingPct > 75 ? 75 : proj.swingPct);
-    state.syncMode = (proj.syncMode < SYNC_COUNT)
-        ? static_cast<SyncMode>(proj.syncMode)
-        : SYNC_OFF;
     state.loopSinglePattern = (proj.loopSinglePattern != 0);
     state.currentEditPattern = (proj.currentEditPattern < NUM_PATTERNS) ? proj.currentEditPattern : 0;
     state.currentPlayPattern = (proj.currentPlayPattern < NUM_PATTERNS) ? proj.currentPlayPattern : 0;
@@ -308,7 +304,6 @@ bool loadProject(DawState& state, AudioEngine& audio, const char* name) {
     // Push globals + double-buffered bank to Core 0
     audio.setBpm(state.bpm);
     audio.setSwing(state.swingPct);
-    audio.setSyncMode(state.syncMode);
     audio.setLoopSingle(state.loopSinglePattern);
     audio.setQueuedPattern(static_cast<int8_t>(state.currentPlayPattern));
     state.patternDirty = true;

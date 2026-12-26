@@ -149,12 +149,6 @@ void adjustMasterVol(DawState& state, AudioEngine& audio, float delta) {
     showToast(state, msg);
 }
 
-void toggleSyncMode(DawState& state, AudioEngine& audio) {
-    state.syncMode = static_cast<SyncMode>((state.syncMode + 1) % SYNC_COUNT);
-    audio.setSyncMode(state.syncMode);
-    showToast(state, (state.syncMode == SYNC_PO_G1) ? "SYNC: PO G1 ON" : "SYNC: OFF");
-}
-
 void commitPatternIfDirty(DawState& state, AudioEngine& audio) {
     if (!state.patternDirty) return;
     uint8_t next = static_cast<uint8_t>((state.patternIdx + 1U) % DawState::AUDIO_BANK_SLOTS);

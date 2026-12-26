@@ -131,7 +131,7 @@ void setup() {
  * @brief Arduino Core 1 main loop (~1 kHz keyboard polling + event-driven LCD refresh).
  *
  * Core 0 runs independently in `PondAudio` (`src/audio_engine.cpp`), handling 100% of AMY
- * synthesis, sequencer timing, PO-SYNC clock generation, and I2S DMA playback.
+ * synthesis, sequencer timing, and I2S DMA playback.
  */
 void loop() {
     // 1. Poll TCA8418 keyboard FIFO & hardware G0 button, enqueueing any AudioCmds to Core 0

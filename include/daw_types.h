@@ -29,7 +29,9 @@ static constexpr int NUM_MELODIC_TRACKS = 3;  // Tracks 0..2 are pitched synths
 static constexpr uint8_t DRUM_TRACK = 3;      // Track 3 is the TR-808 drum kit (AMY synth 10)
 static constexpr int NUM_DRUM_LANES = 8;      // Track 3 has 8 simultaneous drum lanes
 static constexpr int NUM_STEPS = 16;          // 16th-note steps per bar
-static constexpr int PO_SYNC_GPIO_PIN = 1;    // Cardputer ADV Grove Port A G1 (2 PPQN sync out)
+static constexpr int GROVE_MIDI_RX_PIN = 1;   // Cardputer ADV Grove Port A G1 (White -> Unit MIDI TXD / MIDI IN)
+static constexpr int GROVE_MIDI_TX_PIN = 2;   // Cardputer ADV Grove Port A G2 (Yellow -> Unit MIDI RXD / MIDI OUT + SAM2695)
+static constexpr uint32_t MIDI_BAUD_RATE = 31250; // Standard MIDI 1.0 UART baud rate
 static constexpr uint8_t NUM_PATTERNS = 8;
 /**
  * @brief GM MIDI note numbers for each of the 8 drum lanes in AMY's built-in
@@ -77,21 +79,6 @@ enum ViewMode : uint8_t {
     VIEW_MIX,       // 4-channel vertical mixer (Volume, Mute, Solo)
     VIEW_MENU,      // General settings, SD Card Save/Load, and system diagnostics
     VIEW_COUNT
-};
-
-/**
- * @brief External analog clock sync output mode (toggled with `o` in SYNTH or MIX).
- *
- * Hardware note (Cardputer ADV):
- *   The ES8311 audio codec has a single mono DAC driving both the speaker amp and the
- *   3.5 mm jack, so Pond always runs clean, low-overhead mono I2S audio and outputs
- *   Pocket Operator / Korg Volca 2 PPQN sync pulses on Grove Port A GPIO `G1`
- *   (use a simple resistor divider into a TRS cable; G2 is reserved for future sync-in).
- */
-enum SyncMode : uint8_t {
-    SYNC_OFF = 0,   ///< No external sync pulse on G1
-    SYNC_PO_G1,     ///< 2 PPQN ~2.9 ms 3.3V trigger pulse on Grove G1 every 8th note
-    SYNC_COUNT
 };
 
 /** @brief Available AMY synthesis engines assignable to tracks. */
@@ -242,7 +229,6 @@ enum AudioCmdType : uint8_t {
     CMD_SET_VOLUME,
     CMD_SET_BPM,
     CMD_SET_SWING,
-    CMD_SET_SYNC_MODE,
     CMD_TRANSPORT_SET,
     CMD_TRANSPORT_STOP,
     CMD_SET_TRACK_MUTE,
@@ -278,7 +264,6 @@ struct AudioTelemetry {
     volatile uint32_t blockUs;             // Real-time budget per audio block (~2902 us at 128s)
     volatile uint16_t stepPos;             // Atomic packed (currentStep << 8) | stepFrac (0..255)
     volatile bool playing;                 // Single source of truth for sequencer transport state
-    volatile bool syncPulseHigh;           // True while Grove G1 PO-SYNC trigger pulse is high
     volatile uint8_t trackPulse[NUM_TRACKS]; // Per-track activity LED brightness (0..255)
     volatile uint32_t freeHeapBytes;       // Snapshot of remaining internal SRAM after AMY boot
     volatile uint8_t bootStage;            // Core 0 startup milestone (0..5)
@@ -315,12 +300,12 @@ struct DawState {
     uint16_t bpm = 120;                 // Tempo in beats per minute (40..240)
     uint8_t swingPct = 50;              // Even/odd 16th-note swing ratio (50=straight..75=heavy)
     float masterVol = 0.40f;            // Master output volume (0.0..1.0, drives AMY pre-clipper bus gain)
-    SyncMode syncMode = SYNC_OFF;       // External Grove G1 PO-SYNC pulse output (Off / G1)
     bool liveRec = false;               // Armed quantized live recording in PLAY view
     bool showHelp = false;              // True when the context-aware (` key) Help overlay is open
     bool textInputActive = false;       // True while typing a filename in MENU (suspends global hotkeys)
     bool modalOpen = false;             // True while MENU Load browser is open (lets Esc close modal without Panic)
     uint8_t lcdBrightness = 200;        // LCD backlight brightness (40..255)
+    uint8_t uiTheme = 0;                // Active UiThemeId (0=OP-1, 1=FIELD, 2=AMBER, 3=SAGE, 4=NEON)
     char projectName[20] = "timevortex"; // Active project stem (saved as `/pond/<name>.pnd`)
 
     // Per-view cursor positions

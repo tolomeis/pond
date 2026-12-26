@@ -86,7 +86,7 @@ static const ViewDef kViews[VIEW_COUNT] = {
             ", / /     : Select channel strip",
             "; / .     : Channel Volume Up/Down",
             "1-4 / s   : Mute track / Solo",
-            "o / [/]   : PO-Sync G1 / Swing"
+            "[/]       : Adjust Swing"
         },
         true,
         views::mixOnInput,

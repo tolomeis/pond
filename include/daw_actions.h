@@ -41,9 +41,6 @@ void adjustSwing(DawState& state, AudioEngine& audio, int delta);
 /** @brief Adjusts global master volume by `delta` (clamped 0..1), updates Core 0, and shows a toast. */
 void adjustMasterVol(DawState& state, AudioEngine& audio, float delta);
 
-/** @brief Toggles Grove G1 PO-SYNC clock output (`SYNC_OFF` <-> `SYNC_PO_G1`) and shows a toast. */
-void toggleSyncMode(DawState& state, AudioEngine& audio);
-
 /** @brief Publishes Core 1's modified `state.editBank` to Core 0 via the double-buffered swap. */
 void commitPatternIfDirty(DawState& state, AudioEngine& audio);
 
