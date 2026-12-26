@@ -26,6 +26,18 @@ int mapMelodicKeyToMidi(char c, int8_t octave);
 /** @brief Maps a lower-case drum pad key (`z,x,c,v,b,n,m,a`) to drum lane 0..7, or -1. */
 int mapDrumKeyToLane(char c);
 
+/** @brief Maps a GM MIDI note (35/36=BD, 38/40=SD, 39=CP, 42/44=CH, 46=OH, 45=LT, 56=CB, 70=MA) to lane 0..7, or -1. */
+int mapMidiNoteToDrumLane(uint8_t midiNote);
+
+/**
+ * @brief Quantizes a live-played note to the nearest 16th step (including bar-wrap) and writes it
+ *        into `state.editBank` when `state.liveRec` and playback are active.
+ *
+ * Shared between `VIEW_PLAY` QWERTY/pad input and external MIDI IN live recording.
+ */
+void recordLiveNote(DawState& state, AudioEngine& audio, uint8_t track,
+                    uint8_t midiNote, bool accent, int drumLaneOverride = -1);
+
 /** @brief Advances or rewinds a melodic track's preset index by `delta` (wrapping cleanly). */
 void cycleTrackPatch(DawState& state, AudioEngine& audio, uint8_t track, int delta);
 

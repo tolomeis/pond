@@ -11,6 +11,7 @@
 #include "daw_types.h"
 #include "gui_manager.h"
 #include "input_manager.h"
+#include "midi_manager.h"
 #include "platform_hal.h"
 #include "sd_storage.h"
 
@@ -40,6 +41,7 @@ void handleSignal(int) {
 pond::DawState gDaw;
 pond::AudioEngine gAudio;
 pond::InputManager gInput;
+pond::MidiManager gMidi;
 pond::GuiManager gGui;
 
 } // namespace
@@ -63,6 +65,7 @@ int main(int argc, char** argv) {
     // 2. Initialize LVGL 9 + SDL2 display, backing PondCanvas, input, and POSIX project dir
     bool guiOk = gGui.begin();
     gInput.begin();
+    gMidi.begin();
     bool sdOk = pond::storage::initSd();
     if (verbose) fprintf(stderr, "[Pond] guiOk=%d sdOk=%d\n", guiOk, sdOk);
 
@@ -119,6 +122,7 @@ int main(int argc, char** argv) {
     gDaw.dirty = true;
     while (!gSignalQuit && !pond::platform::linuxShouldQuit()) {
         gInput.update(gDaw, gAudio);
+        gMidi.update(gDaw, gAudio);
         if (pond::platform::linuxShouldQuit()) break;
 
         if (gGui.renderIfNeeded(gDaw, gAudio.telemetry())) {

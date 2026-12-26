@@ -85,6 +85,73 @@ int mapDrumKeyToLane(char c) {
     }
 }
 
+int mapMidiNoteToDrumLane(uint8_t midiNote) {
+    for (int l = 0; l < NUM_DRUM_LANES; ++l) {
+        if (DRUM_LANE_NOTES[l] == midiNote) return l;
+    }
+    // Common GM drum kit aliases so standard MIDI controllers/pads map naturally
+    switch (midiNote) {
+        case 36: return 0; // GM Bass Drum 1 -> BD
+        case 40: return 1; // GM Electric Snare -> SD
+        case 44: return 3; // GM Pedal Hi-Hat -> CH
+        case 41:
+        case 43: return 5; // GM Floor Tom -> LT
+        default: return -1;
+    }
+}
+
+void recordLiveNote(DawState& state, AudioEngine& audio, uint8_t track,
+                    uint8_t midiNote, bool accent, int drumLaneOverride) {
+    const auto& tel = audio.telemetry();
+    if (!state.liveRec || !tel.playing || track >= NUM_TRACKS) return;
+
+    uint16_t sp = tel.stepPos;
+    uint8_t curStp = static_cast<uint8_t>(sp >> 8);
+    uint8_t frac   = static_cast<uint8_t>(sp & 0xFF);
+    bool roundNext = (frac >= 128);
+    uint8_t stp = roundNext
+        ? static_cast<uint8_t>((curStp + 1) % NUM_STEPS)
+        : curStp;
+
+    uint8_t recPatIdx = (tel.playingPattern < NUM_PATTERNS) ? tel.playingPattern : 0;
+    // If a hit late on step 15 rounds forward to step 0, mirror AudioEngine's bar-wrap
+    // pattern rule so the downbeat lands in the incoming bar instead of the outgoing one.
+    if (roundNext && curStp == (NUM_STEPS - 1)) {
+        if (state.queuedPattern >= 0 && state.queuedPattern < NUM_PATTERNS) {
+            recPatIdx = static_cast<uint8_t>(state.queuedPattern);
+        } else if (!state.loopSinglePattern) {
+            for (uint8_t i = 0; i < NUM_PATTERNS; ++i) {
+                uint8_t cand = static_cast<uint8_t>((recPatIdx + i + 1U) % NUM_PATTERNS);
+                if (state.editBank.slots[cand].enabled) {
+                    recPatIdx = cand;
+                    break;
+                }
+            }
+        }
+    }
+
+    Pattern& recPat = state.editBank.slots[recPatIdx];
+    if (track < NUM_MELODIC_TRACKS) {
+        MelodicStep ms = {
+            midiNote,
+            2,
+            accent ? STEP_ACCENT : STEP_NONE
+        };
+        recPat.melodic[track][stp] = ms;
+        if (roundNext) audio.skipNextStepOnce(track, stp);
+        state.patternDirty = true;
+    } else {
+        int lane = (drumLaneOverride >= 0) ? drumLaneOverride : mapMidiNoteToDrumLane(midiNote);
+        if (lane >= 0 && lane < NUM_DRUM_LANES) {
+            uint8_t bit = static_cast<uint8_t>(1U << lane);
+            recPat.drumMask[stp] |= bit;
+            if (accent) recPat.drumAccent[stp] |= bit;
+            if (roundNext) audio.skipNextStepOnce(DRUM_TRACK, stp, bit);
+            state.patternDirty = true;
+        }
+    }
+}
+
 void cycleTrackPatch(DawState& state, AudioEngine& audio, uint8_t track, int delta) {
     if (track >= NUM_MELODIC_TRACKS) return;
     TrackConfig& tr = state.tracks[track];

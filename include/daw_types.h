@@ -81,6 +81,98 @@ enum ViewMode : uint8_t {
     VIEW_COUNT
 };
 
+/** @brief Incoming Grove UART MIDI routing mode. */
+enum MidiInMode : uint8_t {
+    MIDI_IN_OFF = 0,   ///< Ignore incoming MIDI messages
+    MIDI_IN_OMNI,      ///< Any incoming channel plays `state.activeTrack`
+    MIDI_IN_MULTI,     ///< Ch 1->T1 LEAD, Ch 2->T2 BASS, Ch 3->T3 KEYS, Ch 10->T4 808
+    MIDI_IN_COUNT
+};
+
+/** @brief Outgoing Grove UART MIDI note routing mode (drives Unit MIDI SAM2695 & DIN OUT). */
+enum MidiOutMode : uint8_t {
+    MIDI_OUT_OFF = 0,  ///< Do not transmit notes over Grove TX
+    MIDI_OUT_SEQ,      ///< Transmit sequencer pattern notes on Ch 1/2/3/10
+    MIDI_OUT_LIVE,     ///< Transmit live Cardputer keyboard/pad notes on Ch 1/2/3/10
+    MIDI_OUT_BOTH,     ///< Transmit both sequencer and live notes on Ch 1/2/3/10
+    MIDI_OUT_COUNT
+};
+
+/** @brief Outgoing MIDI realtime clock & transport mode (24 PPQN). */
+enum MidiClockMode : uint8_t {
+    MIDI_CLK_OFF = 0,  ///< Do not transmit MIDI timing clock
+    MIDI_CLK_SEND,     ///< Send 24 PPQN Clock (0xF8) + Start (0xFA) / Stop (0xFC)
+    MIDI_CLK_COUNT
+};
+
+/** @brief Bitmask passed from UI -> AudioEngine controlling what Core 1/Audio emits to `_midiOutQueue`. */
+enum MidiOutFlags : uint8_t {
+    MIDI_FLAG_NONE      = 0x00,
+    MIDI_FLAG_OUT_SEQ   = 0x01,  ///< Emit sequencer Note On / Note Off messages
+    MIDI_FLAG_OUT_LIVE  = 0x02,  ///< Emit live keyboard/pad Note On / Note Off messages
+    MIDI_FLAG_CLOCK_OUT = 0x04   ///< Emit 24 PPQN MIDI Clock (0xF8) + Start/Stop
+};
+
+/** @brief Compact 4-byte raw MIDI message transferred wait-free from Audio -> UI for UART/USB TX. */
+struct MidiOutMsg {
+    uint8_t len = 0;  ///< Number of valid bytes (1, 2, or 3)
+    uint8_t b0  = 0;  ///< Status byte (e.g. 0x90, 0x80, 0xB0, 0xF8)
+    uint8_t b1  = 0;  ///< First data byte (note / CC / program)
+    uint8_t b2  = 0;  ///< Second data byte (velocity / value)
+};
+
+/** @brief Per-track audio/MIDI output destination (classic groovebox INT / EXT / BOTH routing). */
+enum TrackOutRoute : uint8_t {
+    ROUTE_INT = 0,     ///< Internal AMY synthesizer only (never transmits MIDI OUT on this track)
+    ROUTE_EXT,         ///< External MIDI OUT only (skips AMY -> 0 voices & 0% DSP burned!)
+    ROUTE_BOTH,        ///< Layer internal AMY synthesizer + external MIDI OUT together
+    ROUTE_COUNT
+};
+
+/** @brief Customizable MIDI routing settings and live activity diagnostics (owned by UI core). */
+struct MidiConfig {
+    MidiInMode inMode       = MIDI_IN_OMNI;  ///< Default OMNI so plugging a MIDI keyboard works immediately
+    MidiOutMode outMode     = MIDI_OUT_OFF;  ///< Default OFF so Unit MIDI SAM2695 stays silent until enabled
+    MidiClockMode clockMode = MIDI_CLK_OFF;  ///< 24 PPQN clock + Start/Stop output
+    bool usbMidi            = true;          ///< Enable class-compliant USB-C MIDI Device (PC/Mac/iPad/phone)
+    bool inRec              = true;          ///< Quantized Live REC from MIDI IN when REC is armed
+    bool inCc               = true;          ///< Map MIDI CC (Cutoff/Res/ADSR/Vol) & Program Change
+    bool softThru           = false;         ///< Forward incoming MIDI IN messages straight to TX / SAM2695
+
+    // Per-track MIDI OUT routing (T1 LEAD, T2 BASS, T3 KEYS, T4 808)
+    TrackOutRoute trackRoute[NUM_TRACKS] = {ROUTE_BOTH, ROUTE_BOTH, ROUTE_BOTH, ROUTE_BOTH};
+    uint8_t trackOutCh[NUM_TRACKS]       = {0, 1, 2, 9};     ///< 0-based MIDI channels (Ch 1, 2, 3, 10)
+    int16_t trackProgram[NUM_TRACKS]     = {-1, -1, -1, -1}; ///< Optional GM Program (-1=OFF, 0..127)
+
+    // One-shot TX requests serviced by MidiManager::update()
+    int8_t pcSendTrack      = -1;            ///< Track index (0..3) queued to transmit Program Change, or -1
+    bool testNoteReq        = false;         ///< One-shot request from MIDI Setup to fire a C4 TX test note
+    bool panicReq           = false;         ///< One-shot request from MIDI Setup to send CC 123 on all 16 ch
+    uint32_t lastRxMs       = 0;             ///< `nowMs()` timestamp of most recent MIDI IN activity
+    uint32_t lastTxMs       = 0;             ///< `nowMs()` timestamp of most recent MIDI OUT activity
+    char lastMsg[20]        = "---";         ///< Decoded last MIDI event string for MIDI Setup monitor
+};
+
+/** @brief Packs all 4 tracks' `(route, ch)` into one lock-free `uint32_t` for `AudioEngine`. */
+inline uint32_t packMidiTrackMap(const MidiConfig& m) {
+    uint32_t packed = 0;
+    for (int t = 0; t < NUM_TRACKS; ++t) {
+        uint8_t ch = static_cast<uint8_t>(m.trackOutCh[t] & 0x0FU);
+        uint8_t rt = static_cast<uint8_t>(m.trackRoute[t] & 0x03U);
+        packed |= static_cast<uint32_t>(ch | (rt << 4)) << (t * 8);
+    }
+    return packed;
+}
+
+/** @brief Computes the `AudioEngine` MIDI-OUT bitmask from UI `MidiConfig`. */
+inline uint8_t midiConfigToOutFlags(const MidiConfig& m) {
+    uint8_t flags = MIDI_FLAG_NONE;
+    if (m.outMode == MIDI_OUT_SEQ  || m.outMode == MIDI_OUT_BOTH) flags |= MIDI_FLAG_OUT_SEQ;
+    if (m.outMode == MIDI_OUT_LIVE || m.outMode == MIDI_OUT_BOTH) flags |= MIDI_FLAG_OUT_LIVE;
+    if (m.clockMode == MIDI_CLK_SEND)                             flags |= MIDI_FLAG_CLOCK_OUT;
+    return flags;
+}
+
 /** @brief Available AMY synthesis engines assignable to tracks. */
 enum EngineType : uint8_t {
     ENGINE_JUNO = 0,  // Authentic Roland Juno-6 emulation (AMY patches 0..127)
@@ -306,6 +398,7 @@ struct DawState {
     bool modalOpen = false;             // True while MENU Load browser is open (lets Esc close modal without Panic)
     uint8_t lcdBrightness = 200;        // LCD backlight brightness (40..255)
     uint8_t uiTheme = 0;                // Active UiThemeId (0=OP-1, 1=FIELD, 2=AMBER, 3=SAGE, 4=NEON)
+    MidiConfig midi;                    // Grove UART MIDI routing, clock, CC, and live activity monitor
     char projectName[20] = "timevortex"; // Active project stem (saved as `/pond/<name>.pnd`)
 
     // Per-view cursor positions

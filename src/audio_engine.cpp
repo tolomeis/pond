@@ -131,6 +131,9 @@ bool AudioEngine::begin(const DawState& initialState) {
     _masterVol = initialState.masterVol;
 
     _cmdQueue.clear();
+    _midiOutQueue.clear();
+    _midiOutFlags.store(midiConfigToOutFlags(initialState.midi), std::memory_order_relaxed);
+    _midiTrackMap.store(packMidiTrackMap(initialState.midi), std::memory_order_relaxed);
     _telemetry.blockUs = (uint32_t)((1000000ULL * AMY_BLOCK_SIZE) / AMY_SAMPLE_RATE);
     _telemetry.bootStage = 0;
 
@@ -234,18 +237,20 @@ bool AudioEngine::sendCmd(const AudioCmd& cmd) {
     return _cmdQueue.push(cmd);
 }
 
-void AudioEngine::noteOn(uint8_t track, uint8_t note, float velocity) {
+void AudioEngine::noteOn(uint8_t track, uint8_t note, float velocity, bool fromMidi) {
     AudioCmd c = {};
     c.type = CMD_NOTE_ON;
+    c.synth = fromMidi ? 1 : 0; // Suppresses MIDI-OUT echo loop when note originated from MIDI IN
     c.paramA = track;
     c.note = note;
     c.value = velocity;
     sendCmd(c);
 }
 
-void AudioEngine::noteOff(uint8_t track, uint8_t note) {
+void AudioEngine::noteOff(uint8_t track, uint8_t note, bool fromMidi) {
     AudioCmd c = {};
     c.type = CMD_NOTE_OFF;
+    c.synth = fromMidi ? 1 : 0;
     c.paramA = track;
     c.note = note;
     sendCmd(c);
@@ -284,6 +289,36 @@ void AudioEngine::skipNextStepOnce(uint8_t track, uint8_t step, uint8_t drumLane
     c.note = drumLaneMask;
     sendCmd(c);
 
+}
+
+void AudioEngine::setMidiOutFlags(uint8_t flags) {
+    _midiOutFlags.store(flags, std::memory_order_relaxed);
+}
+
+void AudioEngine::setMidiTrackMap(uint32_t packedMap) {
+    _midiTrackMap.store(packedMap, std::memory_order_relaxed);
+}
+
+bool AudioEngine::popMidiOut(MidiOutMsg& out) {
+    return _midiOutQueue.pop(out);
+}
+
+uint8_t AudioEngine::midiChannelForTrack(uint8_t track) const {
+    if (track >= NUM_TRACKS) return 0;
+    uint32_t packed = _midiTrackMap.load(std::memory_order_relaxed);
+    return static_cast<uint8_t>((packed >> (track * 8)) & 0x0FU);
+}
+
+TrackOutRoute AudioEngine::midiRouteForTrack(uint8_t track) const {
+    if (track >= NUM_TRACKS) return ROUTE_INT;
+    uint32_t packed = _midiTrackMap.load(std::memory_order_relaxed);
+    uint8_t rt = static_cast<uint8_t>((packed >> (track * 8 + 4)) & 0x03U);
+    return (rt < ROUTE_COUNT) ? static_cast<TrackOutRoute>(rt) : ROUTE_INT;
+}
+
+void AudioEngine::pushMidiOut(uint8_t len, uint8_t b0, uint8_t b1, uint8_t b2) {
+    MidiOutMsg msg = {len, b0, b1, b2};
+    _midiOutQueue.push(msg); // Wait-free; silently drops if UI hasn't drained yet
 }
 // void AudioEngine::setMelodicStep(uint8_t track, uint8_t step, const MelodicStep& st, bool skipOnce) {
 //     AudioCmd c = {};
@@ -651,6 +686,12 @@ void AudioEngine::releaseSeqNote(uint8_t track) {
                 _monoLastNote[track] = -1;
             }
         }
+        if ((_midiOutFlags.load(std::memory_order_relaxed) & MIDI_FLAG_OUT_SEQ) &&
+            midiRouteForTrack(track) != ROUTE_INT) {
+            uint8_t ch = midiChannelForTrack(track);
+            pushMidiOut(3, static_cast<uint8_t>(0x80U | ch),
+                        static_cast<uint8_t>(_seqActiveNote[track] & 0x7F), 0);
+        }
         _seqActiveNote[track] = -1;
         _seqGateRemain[track] = 0;
         _seqSlideFromPrev[track] = false;
@@ -699,38 +740,65 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
             uint8_t tr = (cmd.paramA < NUM_TRACKS) ? cmd.paramA : 0;
             if (_tracks[tr].muted) break;
 
-            // Live notes use clean non-gliding attack unless a sequencer slide sets portamento
-            if (tr < NUM_MELODIC_TRACKS && _trackPortamento[tr] != 0) {
-                amy_event p = amy_default_event();
-                p.synth = synthChannelForTrack(tr);
-                p.portamento_ms = 0;
-                amy_add_event(&p);
-                _trackPortamento[tr] = 0;
-            }
+            const TrackOutRoute route = midiRouteForTrack(tr);
+            if (route != ROUTE_EXT) {
+                // Live notes use clean non-gliding attack unless a sequencer slide sets portamento
+                if (tr < NUM_MELODIC_TRACKS && _trackPortamento[tr] != 0) {
+                    amy_event p = amy_default_event();
+                    p.synth = synthChannelForTrack(tr);
+                    p.portamento_ms = 0;
+                    amy_add_event(&p);
+                    _trackPortamento[tr] = 0;
+                }
 
-            amy_event e = amy_default_event();
-            e.synth = synthChannelForTrack(tr);
-            e.midi_note = cmd.note;
-            e.velocity = cmd.value; // Track mix level is handled via AMY `synth_level`
-            amy_add_event(&e);
-            if (tr < NUM_MELODIC_TRACKS && voicesForTrack(tr) == 1) {
-                _monoLastNote[tr] = static_cast<int8_t>(cmd.note);
+                amy_event e = amy_default_event();
+                e.synth = synthChannelForTrack(tr);
+                e.midi_note = cmd.note;
+                e.velocity = cmd.value; // Track mix level is handled via AMY `synth_level`
+                amy_add_event(&e);
+                if (tr < NUM_MELODIC_TRACKS && voicesForTrack(tr) == 1) {
+                    _monoLastNote[tr] = static_cast<int8_t>(cmd.note);
+                }
+            }
+            if (cmd.synth == 0 && route != ROUTE_INT &&
+                (_midiOutFlags.load(std::memory_order_relaxed) & MIDI_FLAG_OUT_LIVE)) {
+                uint8_t ch = midiChannelForTrack(tr);
+                int v7 = static_cast<int>(cmd.value * 127.0f + 0.5f);
+                if (v7 < 1) v7 = 1;
+                if (v7 > 127) v7 = 127;
+                pushMidiOut(3, static_cast<uint8_t>(0x90U | ch),
+                            static_cast<uint8_t>(cmd.note & 0x7F), static_cast<uint8_t>(v7));
             }
             _telemetry.trackPulse[tr] = 255; // Flash track activity LED on GUI
             break;
         }
         case CMD_NOTE_OFF: {
             uint8_t tr = (cmd.paramA < NUM_TRACKS) ? cmd.paramA : 0;
-            // On 1-voice synths (T2 BASS), ignore stale key releases that don't match the sounding note
-            if (tr < NUM_MELODIC_TRACKS && voicesForTrack(tr) == 1) {
-                if (_monoLastNote[tr] != static_cast<int8_t>(cmd.note)) break;
-                _monoLastNote[tr] = -1;
+            const TrackOutRoute route = midiRouteForTrack(tr);
+            if (route != ROUTE_EXT) {
+                // On 1-voice synths (T2 BASS), ignore stale key releases that don't match the sounding note
+                bool sendOff = true;
+                if (tr < NUM_MELODIC_TRACKS && voicesForTrack(tr) == 1) {
+                    if (_monoLastNote[tr] != static_cast<int8_t>(cmd.note)) {
+                        sendOff = false;
+                    } else {
+                        _monoLastNote[tr] = -1;
+                    }
+                }
+                if (sendOff) {
+                    amy_event e = amy_default_event();
+                    e.synth = synthChannelForTrack(tr);
+                    e.midi_note = cmd.note;
+                    e.velocity = 0.0f;
+                    amy_add_event(&e);
+                }
             }
-            amy_event e = amy_default_event();
-            e.synth = synthChannelForTrack(tr);
-            e.midi_note = cmd.note;
-            e.velocity = 0.0f;
-            amy_add_event(&e);
+            if (cmd.synth == 0 && route != ROUTE_INT &&
+                (_midiOutFlags.load(std::memory_order_relaxed) & MIDI_FLAG_OUT_LIVE)) {
+                uint8_t ch = midiChannelForTrack(tr);
+                pushMidiOut(3, static_cast<uint8_t>(0x80U | ch),
+                            static_cast<uint8_t>(cmd.note & 0x7F), 0);
+            }
             break;
         }
         case CMD_PREVIEW_NOTE: {
@@ -782,6 +850,14 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
                 _seqSlideFromPrev[t] = false;
                 _previewNote[t] = -1;
                 _previewRemain[t] = 0;
+            }
+            if (_midiOutFlags.load(std::memory_order_relaxed) & (MIDI_FLAG_OUT_SEQ | MIDI_FLAG_OUT_LIVE)) {
+                for (uint8_t t = 0; t < NUM_TRACKS; ++t) {
+                    if (midiRouteForTrack(t) != ROUTE_INT) {
+                        uint8_t ch = midiChannelForTrack(t);
+                        pushMidiOut(3, static_cast<uint8_t>(0xB0U | ch), 123, 0); // CC 123 All Notes Off
+                    }
+                }
             }
             break;
         }
@@ -885,14 +961,22 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
             if (_playing) {
                 _currentStep = 0;
                 _sampleAccum = 0.0;
+                _midiClockAccum = 0.0;
                 _telemetry.stepPos = packStepPos(0, 0);
                 for (uint8_t t = 0; t < NUM_MELODIC_TRACKS; ++t) {
                     _seqSlideFromPrev[t] = false;
+                }
+                if (_midiOutFlags.load(std::memory_order_relaxed) & MIDI_FLAG_CLOCK_OUT) {
+                    pushMidiOut(1, 0xFA); // MIDI Start
+                    pushMidiOut(1, 0xF8); // Downbeat clock tick 0
                 }
                 advancePattern(false, false);
                 triggerStep(0);
             } else {
                 _telemetry.stepPos = packStepPos(_currentStep, 0);
+                if (_midiOutFlags.load(std::memory_order_relaxed) & MIDI_FLAG_CLOCK_OUT) {
+                    pushMidiOut(1, 0xFC); // MIDI Stop
+                }
                 for (uint8_t t = 0; t < NUM_MELODIC_TRACKS; ++t) {
                     releaseSeqNote(t);
                 }
@@ -901,13 +985,18 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
         }
         case CMD_TRANSPORT_STOP: {
             // Hard stop: always stops playback, rewinds playhead to step 0, and silences all seq notes
+            bool wasPlaying = _playing;
             _playing = false;
             _telemetry.playing = false;
             _currentStep = 0;
             _sampleAccum = 0.0;
+            _midiClockAccum = 0.0;
             _telemetry.stepPos = packStepPos(0, 0);
             memset(_recSkipMelodic, 0, sizeof(_recSkipMelodic));
             memset(_recSkipDrum, 0, sizeof(_recSkipDrum));
+            if (wasPlaying && (_midiOutFlags.load(std::memory_order_relaxed) & MIDI_FLAG_CLOCK_OUT)) {
+                pushMidiOut(1, 0xFC); // MIDI Stop
+            }
             for (uint8_t t = 0; t < NUM_MELODIC_TRACKS; ++t) {
                 releaseSeqNote(t);
             }
@@ -1088,43 +1177,59 @@ void AudioEngine::triggerStep(uint8_t step) {
         bool glideIn  = _seqSlideFromPrev[t] && (prevNote >= 0);
         uint8_t voices = voicesForTrack(t);
         uint8_t synthCh = synthChannelForTrack(t);
-
-        // Safe AMY portamento glide: only enabled on 1-voice tracks when gliding from an
-        // already-sounding note (guarantees AMY's `last_logfreq` was initialized by the prior note!).
-        uint16_t wantPortamento = (glideIn && voices == 1) ? MONO_SLIDE_PORTAMENTO_MS : 0;
-        if (_trackPortamento[t] != wantPortamento) {
-            amy_event p = amy_default_event();
-            p.synth = synthCh;
-            p.portamento_ms = wantPortamento;
-            amy_add_event(&p);
-            _trackPortamento[t] = wantPortamento;
-        }
+        const TrackOutRoute route = midiRouteForTrack(t);
 
         // Non-gliding step: release previous note BEFORE attacking the new one (clean separation)
         if (!glideIn && prevNote >= 0) {
             releaseSeqNote(t);
         }
 
-        // Trigger the new note on AMY (track mix level is handled independently by `synth_level`)
-        amy_event e = amy_default_event();
-        e.synth = synthCh;
-        e.midi_note = st.note;
-        e.velocity = accent ? 0.92f : 0.62f;
-        amy_add_event(&e);
+        if (route != ROUTE_EXT) {
+            // Safe AMY portamento glide: only enabled on 1-voice tracks when gliding from an
+            // already-sounding note (guarantees AMY's `last_logfreq` was initialized by the prior note!).
+            uint16_t wantPortamento = (glideIn && voices == 1) ? MONO_SLIDE_PORTAMENTO_MS : 0;
+            if (_trackPortamento[t] != wantPortamento) {
+                amy_event p = amy_default_event();
+                p.synth = synthCh;
+                p.portamento_ms = wantPortamento;
+                amy_add_event(&p);
+                _trackPortamento[t] = wantPortamento;
+            }
 
-        if (voices == 1) {
-            _monoLastNote[t] = static_cast<int8_t>(st.note);
+            // Trigger the new note on AMY (track mix level is handled independently by `synth_level`)
+            amy_event e = amy_default_event();
+            e.synth = synthCh;
+            e.midi_note = st.note;
+            e.velocity = accent ? 0.92f : 0.62f;
+            amy_add_event(&e);
+
+            if (voices == 1) {
+                _monoLastNote[t] = static_cast<int8_t>(st.note);
+            }
+
+            // Legato overlap on POLYPHONIC tracks (voices > 1): fire new note FIRST, then release prev.
+            // On 1-voice tracks (T2 BASS), AMY steals the single voice automatically; sending a
+            // trailing note-off for `prevNote` would kill the newly triggered gliding bass note!
+            if (glideIn && voices > 1 && prevNote >= 0 && prevNote != static_cast<int8_t>(st.note)) {
+                amy_event off = amy_default_event();
+                off.synth = synthCh;
+                off.midi_note = static_cast<uint8_t>(prevNote);
+                off.velocity = 0.0f;
+                amy_add_event(&off);
+            }
         }
 
-        // Legato overlap on POLYPHONIC tracks (voices > 1): fire new note FIRST, then release prev.
-        // On 1-voice tracks (T2 BASS), AMY steals the single voice automatically; sending a
-        // trailing note-off for `prevNote` would kill the newly triggered gliding bass note!
-        if (glideIn && voices > 1 && prevNote >= 0 && prevNote != static_cast<int8_t>(st.note)) {
-            amy_event off = amy_default_event();
-            off.synth = synthCh;
-            off.midi_note = static_cast<uint8_t>(prevNote);
-            off.velocity = 0.0f;
-            amy_add_event(&off);
+        const bool midiOutSeq = (route != ROUTE_INT) &&
+            ((_midiOutFlags.load(std::memory_order_relaxed) & MIDI_FLAG_OUT_SEQ) != 0);
+        if (midiOutSeq) {
+            uint8_t mch = midiChannelForTrack(t);
+            pushMidiOut(3, static_cast<uint8_t>(0x90U | mch),
+                        static_cast<uint8_t>(st.note & 0x7F),
+                        accent ? 117 : 80);
+            if (glideIn && prevNote >= 0 && prevNote != static_cast<int8_t>(st.note)) {
+                pushMidiOut(3, static_cast<uint8_t>(0x80U | mch),
+                            static_cast<uint8_t>(prevNote & 0x7F), 0);
+            }
         }
 
         // Schedule note-off countdown in samples:
@@ -1146,19 +1251,33 @@ void AudioEngine::triggerStep(uint8_t step) {
         uint8_t hits = static_cast<uint8_t>(pat->drumMask[step] & ~drumSkipMask);
         uint8_t accs = pat->drumAccent[step];
         if (hits != 0) {
+            const TrackOutRoute drRoute = midiRouteForTrack(DRUM_TRACK);
+            const bool drMidiOut = (drRoute != ROUTE_INT) &&
+                ((_midiOutFlags.load(std::memory_order_relaxed) & MIDI_FLAG_OUT_SEQ) != 0);
+            const uint8_t drCh = midiChannelForTrack(DRUM_TRACK);
             bool anyAccent = false;
             for (int lane = 0; lane < NUM_DRUM_LANES; ++lane) {
                 uint8_t bit = static_cast<uint8_t>(1U << lane);
                 if (hits & bit) {
                     bool isAcc = (accs & bit) != 0;
                     if (isAcc) anyAccent = true;
-                    amy_event e = amy_default_event();
-                    e.synth = AMY_MIDI_CHANNEL_DRUMS;
-                    e.midi_note = DRUM_LANE_NOTES[lane];
                     float v = DRUM_BASE_VEL[lane] * (isAcc ? 1.25f : 0.85f);
                     if (v > 1.0f) v = 1.0f;
-                    e.velocity = v;
-                    amy_add_event(&e);
+                    if (drRoute != ROUTE_EXT) {
+                        amy_event e = amy_default_event();
+                        e.synth = AMY_MIDI_CHANNEL_DRUMS;
+                        e.midi_note = DRUM_LANE_NOTES[lane];
+                        e.velocity = v;
+                        amy_add_event(&e);
+                    }
+                    if (drMidiOut) {
+                        int v7 = static_cast<int>(v * 127.0f + 0.5f);
+                        if (v7 < 1) v7 = 1;
+                        if (v7 > 127) v7 = 127;
+                        pushMidiOut(3, static_cast<uint8_t>(0x90U | drCh),
+                                    static_cast<uint8_t>(DRUM_LANE_NOTES[lane] & 0x7F),
+                                    static_cast<uint8_t>(v7));
+                    }
                 }
             }
             _telemetry.trackPulse[DRUM_TRACK] = anyAccent ? 255 : 195;
@@ -1185,7 +1304,18 @@ void AudioEngine::advanceSequencer(uint32_t samplesRendered) {
         }
     }
 
-    // 2. Advance fractional step accumulator and trigger next step(s) when threshold is reached
+    // 2. Advance fractional 24 PPQN MIDI Timing Clock (0xF8) if enabled
+    if (_midiOutFlags.load(std::memory_order_relaxed) & MIDI_FLAG_CLOCK_OUT) {
+        const double samplesPerClock = (static_cast<double>(AMY_SAMPLE_RATE) * 60.0) /
+                                       (static_cast<double>(_bpm) * 24.0);
+        _midiClockAccum += static_cast<double>(samplesRendered);
+        while (_midiClockAccum >= samplesPerClock) {
+            _midiClockAccum -= samplesPerClock;
+            pushMidiOut(1, 0xF8);
+        }
+    }
+
+    // 3. Advance fractional step accumulator and trigger next step(s) when threshold is reached
     _sampleAccum += static_cast<double>(samplesRendered);
     double curLen = stepDurationSamples(_currentStep);
     while (_sampleAccum >= curLen) {

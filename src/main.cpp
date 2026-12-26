@@ -34,6 +34,7 @@
 #include "daw_types.h"
 #include "audio_engine.h"
 #include "input_manager.h"
+#include "midi_manager.h"
 #include "gui_manager.h"
 #include "boot_splash.h"
 #include "sd_storage.h"
@@ -44,6 +45,7 @@ namespace {
 pond::DawState gDaw;
 pond::AudioEngine gAudio;
 pond::InputManager gInput;
+pond::MidiManager gMidi;
 pond::GuiManager gGui;
 
 /**
@@ -91,6 +93,7 @@ void setup() {
     // Start GUI sprite first (32.4 KB contiguous SRAM), then keyboard, SD card, and Core 0 audio task
     bool guiOk = gGui.begin();
     gInput.begin();
+    gMidi.begin();
     bool sdOk = pond::storage::initSd();
 
     char bootLine[48];
@@ -134,14 +137,16 @@ void setup() {
  * synthesis, sequencer timing, and I2S DMA playback.
  */
 void loop() {
-    // 1. Poll TCA8418 keyboard FIFO & hardware G0 button, enqueueing any AudioCmds to Core 0
+    // 1. Poll TCA8418 keyboard FIFO & Grove UART MIDI, enqueueing AudioCmds / draining MIDI OUT
     gInput.update(gDaw, gAudio);
+    gMidi.update(gDaw, gAudio);
 
     // 2. Redraw & push 8-bit sprite to LCD only when UI state, playhead, or meters changed
     if (gGui.renderIfNeeded(gDaw, gAudio.telemetry())) {
-        // Re-poll keyboard immediately after an SPI LCD push (~5-7 ms) so display blits never add
-        // jitter or delay to live note-ons or fast chords
+        // Re-poll keyboard & MIDI immediately after an SPI LCD push (~5-7 ms) so display blits
+        // never add jitter or delay to live note-ons, fast chords, or MIDI clock
         gInput.update(gDaw, gAudio);
+        gMidi.update(gDaw, gAudio);
     }
 
     // Yield 1 FreeRTOS tick (~1 ms) to keep Core 1 IDLE watchdog happy -> ~1 kHz effective poll rate

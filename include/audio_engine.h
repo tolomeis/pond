@@ -52,10 +52,10 @@ public:
     bool sendCmd(const AudioCmd& cmd);
 
     /** @brief Triggers a live MIDI note on `track` (0..3) with velocity in [0.0, 1.0]. */
-    void noteOn(uint8_t track, uint8_t note, float velocity = 0.85f);
+    void noteOn(uint8_t track, uint8_t note, float velocity = 0.85f, bool fromMidi = false);
 
     /** @brief Releases a live MIDI note on `track` (0..3). */
-    void noteOff(uint8_t track, uint8_t note);
+    void noteOff(uint8_t track, uint8_t note, bool fromMidi = false);
 
     /** @brief Auditions a melodic note on `track` with an automatic note-off after `durationMs`. */
     void previewNote(uint8_t track, uint8_t note, float velocity = 0.75f, uint16_t durationMs = 180);
@@ -127,6 +127,15 @@ public:
     /** @brief Skips the next step for a melodic track (we need this to suppress flams during Live REC). */
     void skipNextStepOnce(uint8_t track, uint8_t step, uint8_t drumLaneMask = 0);
 
+    /** @brief Updates MIDI-OUT transmission flags (`MidiOutFlags` bitmask) atomically. */
+    void setMidiOutFlags(uint8_t flags);
+
+    /** @brief Updates per-track MIDI route (`INT`/`EXT`/`BOTH`) & channel (`0..15`) atomically. */
+    void setMidiTrackMap(uint32_t packedMap);
+
+    /** @brief Pops one queued MIDI-OUT message emitted by the audio/sequencer core (wait-free). */
+    bool popMidiOut(MidiOutMsg& out);
+
 
     /**
      * @brief Read-only access to live Core 0 -> Core 1 telemetry (VU peaks, playhead, CPU load).
@@ -193,6 +202,15 @@ private:
     /** @brief Maps Pond track index (0..3) to AMY synth/MIDI channel (1, 2, 3, 10). */
     uint8_t synthChannelForTrack(uint8_t track) const;
 
+    /** @brief Maps Pond track index (0..3) to its configured 0-based MIDI OUT channel (0..15). */
+    uint8_t midiChannelForTrack(uint8_t track) const;
+
+    /** @brief Returns the configured `TrackOutRoute` (`ROUTE_INT`, `ROUTE_EXT`, `ROUTE_BOTH`) for `track`. */
+    TrackOutRoute midiRouteForTrack(uint8_t track) const;
+
+    /** @brief Enqueues a raw 1..3-byte MIDI message into `_midiOutQueue` (non-blocking). */
+    void pushMidiOut(uint8_t len, uint8_t b0, uint8_t b1 = 0, uint8_t b2 = 0);
+
     /** @brief Advances the drift-free sequencer clock and melodic note gates by `samplesRendered` frames. */
     void advanceSequencer(uint32_t samplesRendered);
 
@@ -236,8 +254,11 @@ private:
         bool valid = false;
     };
 
-    SpscQueue<AudioCmd, 128> _cmdQueue;    ///< Wait-free SPSC queue carrying `AudioCmd` from UI -> Audio.
-    bool _initialized = false;             ///< True once `begin()` has initialized the engine.
+    SpscQueue<AudioCmd, 128> _cmdQueue;      ///< Wait-free SPSC queue carrying `AudioCmd` from UI -> Audio.
+    SpscQueue<MidiOutMsg, 128> _midiOutQueue;///< Wait-free SPSC queue carrying `MidiOutMsg` from Audio -> UI.
+    std::atomic<uint8_t> _midiOutFlags{0};   ///< Active `MidiOutFlags` bitmask (seq notes, live notes, clock).
+    std::atomic<uint32_t> _midiTrackMap{0};  ///< Bit-packed per-track `(route<<4)|ch` (8 bits per track).
+    bool _initialized = false;               ///< True once `begin()` has initialized the engine.
 #ifndef POND_PLATFORM_LINUX
     TaskHandle_t _taskHandle = nullptr;    ///< Handle to the pinned `PondAudio` FreeRTOS task.
 #else
@@ -263,6 +284,7 @@ private:
 
     uint8_t _currentStep = 0;              ///< Currently playing sequencer step (0..15).
     double _sampleAccum = 0.0;             ///< Fractional audio-frame accumulator for drift-free step timing.
+    double _midiClockAccum = 0.0;          ///< Fractional audio-frame accumulator for drift-free 24 PPQN clock.
     int8_t _seqActiveNote[NUM_MELODIC_TRACKS] = {-1, -1, -1};  ///< Currently sounding sequencer note per track (-1 = none).
     int8_t _monoLastNote[NUM_MELODIC_TRACKS]  = {-1, -1, -1};  ///< Last note-on pitch (protects 1-voice synths from stale note-offs).
     int32_t _seqGateRemain[NUM_MELODIC_TRACKS] = {0, 0, 0};    ///< Samples left until `_seqActiveNote[t]` is released.
