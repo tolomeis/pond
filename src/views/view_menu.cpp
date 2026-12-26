@@ -26,7 +26,9 @@ namespace {
 enum MenuMode : uint8_t {
     MENU_MODE_MAIN = 0,
     MENU_MODE_SAVE_NAME,
-    MENU_MODE_LOAD_LIST
+    MENU_MODE_LOAD_LIST,
+    MENU_MODE_MIDI,
+    MENU_MODE_MIDI_TRACKS
 };
 
 struct MenuContext {
@@ -37,6 +39,9 @@ struct MenuContext {
 // File-scoped UI state (zero heap allocation, lives cleanly on Core 1)
 MenuMode gMode = MENU_MODE_MAIN;
 ui::MenuState gMainMenu = {0, 0};
+ui::MenuState gMidiMenu = {0, 0};
+ui::MenuState gMidiTrackMenu = {0, 0};
+uint8_t gMidiEditTrack = 0;
 
 // Save-As filename editor state
 char gNameBuf[storage::MAX_PROJ_NAME] = {0};
@@ -115,6 +120,207 @@ void onOpenLoad(void* rawCtx) {
     ctx->state->modalOpen = true;
     ctx->state->dirty = true;
 }
+
+void onOpenMidi(void* rawCtx) {
+    auto* ctx = static_cast<MenuContext*>(rawCtx);
+    gMode = MENU_MODE_MIDI;
+    ctx->state->modalOpen = true;
+    ctx->state->dirty = true;
+}
+
+void onOpenMidiTracks(void* rawCtx) {
+    auto* ctx = static_cast<MenuContext*>(rawCtx);
+    gMode = MENU_MODE_MIDI_TRACKS;
+    gMidiTrackMenu = {0, 0};
+    ctx->state->modalOpen = true;
+    ctx->state->dirty = true;
+}
+
+// =============================================================================
+// MIDI Setup Sub-Page Callbacks (Grove Port A: RX=G1, TX=G2 @ 31250 + USB-C)
+// =============================================================================
+
+static const char* const MIDI_IN_LABELS[MIDI_IN_COUNT]   = {"OFF", "OMNI", "MULTI"};
+static const char* const MIDI_OUT_LABELS[MIDI_OUT_COUNT] = {"OFF", "SEQ", "LIVE", "BOTH"};
+static const char* const MIDI_CLK_LABELS[MIDI_CLK_COUNT] = {"OFF", "SEND"};
+static const char* const ROUTE_LABELS[ROUTE_COUNT]       = {"INT", "EXT", "BOTH"};
+
+int32_t getMidiUsb(void* rawCtx) {
+    return static_cast<MenuContext*>(rawCtx)->state->midi.usbMidi ? 1 : 0;
+}
+void setMidiUsb(void* rawCtx, int32_t v) {
+    auto* ctx = static_cast<MenuContext*>(rawCtx);
+    ctx->state->midi.usbMidi = (v != 0);
+    actions::showToast(*ctx->state, ctx->state->midi.usbMidi ? "USB MIDI: ON" : "USB MIDI: OFF", 750);
+}
+
+// Per-track MIDI routing callbacks (`MENU_MODE_MIDI_TRACKS`)
+int32_t getMidiEditTrk(void* /*rawCtx*/) {
+    return static_cast<int32_t>(gMidiEditTrack);
+}
+void setMidiEditTrk(void* rawCtx, int32_t v) {
+    if (v < 0 || v >= NUM_TRACKS) v = 0;
+    gMidiEditTrack = static_cast<uint8_t>(v);
+    static_cast<MenuContext*>(rawCtx)->state->dirty = true;
+}
+
+int32_t getTrkRoute(void* rawCtx) {
+    return static_cast<int32_t>(static_cast<MenuContext*>(rawCtx)->state->midi.trackRoute[gMidiEditTrack]);
+}
+void setTrkRoute(void* rawCtx, int32_t v) {
+    auto* ctx = static_cast<MenuContext*>(rawCtx);
+    if (v < 0 || v >= ROUTE_COUNT) v = 0;
+    ctx->state->midi.trackRoute[gMidiEditTrack] = static_cast<TrackOutRoute>(v);
+    if (ctx->audio) {
+        ctx->audio->setMidiTrackMap(packMidiTrackMap(ctx->state->midi));
+    }
+    char msg[24];
+    snprintf(msg, sizeof(msg), "T%u ROUTE: %s", gMidiEditTrack + 1U, ROUTE_LABELS[v]);
+    actions::showToast(*ctx->state, msg, 750);
+}
+
+int32_t getTrkOutCh(void* rawCtx) {
+    return static_cast<int32_t>(static_cast<MenuContext*>(rawCtx)->state->midi.trackOutCh[gMidiEditTrack]) + 1;
+}
+void setTrkOutCh(void* rawCtx, int32_t v) {
+    auto* ctx = static_cast<MenuContext*>(rawCtx);
+    if (v < 1) v = 1;
+    if (v > 16) v = 16;
+    ctx->state->midi.trackOutCh[gMidiEditTrack] = static_cast<uint8_t>(v - 1);
+    if (ctx->audio) {
+        ctx->audio->setMidiTrackMap(packMidiTrackMap(ctx->state->midi));
+    }
+    char msg[24];
+    snprintf(msg, sizeof(msg), "T%u OUT: CH %ld", gMidiEditTrack + 1U, static_cast<long>(v));
+    actions::showToast(*ctx->state, msg, 700);
+}
+
+// 0 = OFF, 1..128 = Standard 1-based GM Program (transmits 0..127 immediately on change)
+int32_t getTrkGmProg(void* rawCtx) {
+    int16_t p = static_cast<MenuContext*>(rawCtx)->state->midi.trackProgram[gMidiEditTrack];
+    return (p < 0) ? 0 : (static_cast<int32_t>(p) + 1);
+}
+void setTrkGmProg(void* rawCtx, int32_t v) {
+    auto* ctx = static_cast<MenuContext*>(rawCtx);
+    if (v <= 0) {
+        ctx->state->midi.trackProgram[gMidiEditTrack] = -1;
+        actions::showToast(*ctx->state, "GM PROG: OFF", 700);
+    } else {
+        if (v > 128) v = 128;
+        ctx->state->midi.trackProgram[gMidiEditTrack] = static_cast<int16_t>(v - 1);
+        ctx->state->midi.pcSendTrack = static_cast<int8_t>(gMidiEditTrack);
+        char msg[24];
+        snprintf(msg, sizeof(msg), "T%u GM PROG %ld", gMidiEditTrack + 1U, static_cast<long>(v));
+        actions::showToast(*ctx->state, msg, 700);
+    }
+}
+
+static const ui::MenuItem kMidiTrackItems[] = {
+    {"Track",   ui::MENU_ENUM, 0, NUM_TRACKS - 1,  1, TRACK_FULL_NAMES, nullptr, getMidiEditTrk, setMidiEditTrk, nullptr},
+    {"Route",   ui::MENU_ENUM, 0, ROUTE_COUNT - 1, 1, ROUTE_LABELS,     nullptr, getTrkRoute,    setTrkRoute,    nullptr},
+    {"Out Ch",  ui::MENU_INT,  1, 16,              1, nullptr,          "",      getTrkOutCh,    setTrkOutCh,    nullptr},
+    {"GM Prog", ui::MENU_INT,  0, 128,             1, nullptr,          "",      getTrkGmProg,   setTrkGmProg,   nullptr},
+};
+static constexpr uint8_t kMidiTrackCount = sizeof(kMidiTrackItems) / sizeof(kMidiTrackItems[0]);
+
+int32_t getMidiInMode(void* rawCtx) {
+    return static_cast<int32_t>(static_cast<MenuContext*>(rawCtx)->state->midi.inMode);
+}
+void setMidiInMode(void* rawCtx, int32_t v) {
+    auto* ctx = static_cast<MenuContext*>(rawCtx);
+    if (v < 0 || v >= MIDI_IN_COUNT) v = 0;
+    ctx->state->midi.inMode = static_cast<MidiInMode>(v);
+    char msg[24];
+    snprintf(msg, sizeof(msg), "MIDI IN: %s", MIDI_IN_LABELS[v]);
+    actions::showToast(*ctx->state, msg, 750);
+}
+
+int32_t getMidiOutMode(void* rawCtx) {
+    return static_cast<int32_t>(static_cast<MenuContext*>(rawCtx)->state->midi.outMode);
+}
+void setMidiOutMode(void* rawCtx, int32_t v) {
+    auto* ctx = static_cast<MenuContext*>(rawCtx);
+    if (v < 0 || v >= MIDI_OUT_COUNT) v = 0;
+    ctx->state->midi.outMode = static_cast<MidiOutMode>(v);
+    if (ctx->audio) {
+        ctx->audio->setMidiOutFlags(midiConfigToOutFlags(ctx->state->midi));
+    }
+    char msg[24];
+    snprintf(msg, sizeof(msg), "MIDI OUT: %s", MIDI_OUT_LABELS[v]);
+    actions::showToast(*ctx->state, msg, 750);
+}
+
+int32_t getMidiClockMode(void* rawCtx) {
+    return static_cast<int32_t>(static_cast<MenuContext*>(rawCtx)->state->midi.clockMode);
+}
+void setMidiClockMode(void* rawCtx, int32_t v) {
+    auto* ctx = static_cast<MenuContext*>(rawCtx);
+    if (v < 0 || v >= MIDI_CLK_COUNT) v = 0;
+    ctx->state->midi.clockMode = static_cast<MidiClockMode>(v);
+    if (ctx->audio) {
+        ctx->audio->setMidiOutFlags(midiConfigToOutFlags(ctx->state->midi));
+    }
+    char msg[24];
+    snprintf(msg, sizeof(msg), "MIDI CLK: %s", MIDI_CLK_LABELS[v]);
+    actions::showToast(*ctx->state, msg, 750);
+}
+
+int32_t getMidiInRec(void* rawCtx) {
+    return static_cast<MenuContext*>(rawCtx)->state->midi.inRec ? 1 : 0;
+}
+void setMidiInRec(void* rawCtx, int32_t v) {
+    auto* ctx = static_cast<MenuContext*>(rawCtx);
+    ctx->state->midi.inRec = (v != 0);
+    actions::showToast(*ctx->state, ctx->state->midi.inRec ? "MIDI REC: ON" : "MIDI REC: OFF", 700);
+}
+
+int32_t getMidiInCc(void* rawCtx) {
+    return static_cast<MenuContext*>(rawCtx)->state->midi.inCc ? 1 : 0;
+}
+void setMidiInCc(void* rawCtx, int32_t v) {
+    auto* ctx = static_cast<MenuContext*>(rawCtx);
+    ctx->state->midi.inCc = (v != 0);
+    actions::showToast(*ctx->state, ctx->state->midi.inCc ? "MIDI CC/PC: ON" : "MIDI CC/PC: OFF", 700);
+}
+
+int32_t getMidiSoftThru(void* rawCtx) {
+    return static_cast<MenuContext*>(rawCtx)->state->midi.softThru ? 1 : 0;
+}
+void setMidiSoftThru(void* rawCtx, int32_t v) {
+    auto* ctx = static_cast<MenuContext*>(rawCtx);
+    ctx->state->midi.softThru = (v != 0);
+    actions::showToast(*ctx->state, ctx->state->midi.softThru ? "SOFT THRU: ON" : "SOFT THRU: OFF", 700);
+}
+
+void onMidiTestNote(void* rawCtx) {
+    auto* ctx = static_cast<MenuContext*>(rawCtx);
+    ctx->state->midi.testNoteReq = true;
+    actions::showToast(*ctx->state, "TX TEST C4 (CH1)", 750);
+}
+
+void onMidiPanic(void* rawCtx) {
+    auto* ctx = static_cast<MenuContext*>(rawCtx);
+    ctx->state->midi.panicReq = true;
+    if (ctx->audio) {
+        ctx->audio->allNotesOff();
+    }
+    actions::showToast(*ctx->state, "MIDI PANIC SENT", 850);
+}
+
+static const ui::MenuItem kMidiItems[] = {
+    {"Track Routing", ui::MENU_ACTION, 0, 0,                  0, nullptr,         nullptr, nullptr,          nullptr,          onOpenMidiTracks},
+    {"MIDI In",       ui::MENU_ENUM,   0, MIDI_IN_COUNT - 1,  1, MIDI_IN_LABELS,  nullptr, getMidiInMode,    setMidiInMode,    nullptr},
+    {"MIDI Out",      ui::MENU_ENUM,   0, MIDI_OUT_COUNT - 1, 1, MIDI_OUT_LABELS, nullptr, getMidiOutMode,   setMidiOutMode,   nullptr},
+    {"USB MIDI",      ui::MENU_TOGGLE, 0, 1,                  1, nullptr,         nullptr, getMidiUsb,       setMidiUsb,       nullptr},
+    {"Clock Out",     ui::MENU_ENUM,   0, MIDI_CLK_COUNT - 1, 1, MIDI_CLK_LABELS, nullptr, getMidiClockMode, setMidiClockMode, nullptr},
+    {"In -> Rec",     ui::MENU_TOGGLE, 0, 1,                  1, nullptr,         nullptr, getMidiInRec,     setMidiInRec,     nullptr},
+    {"In CC/PC",      ui::MENU_TOGGLE, 0, 1,                  1, nullptr,         nullptr, getMidiInCc,      setMidiInCc,      nullptr},
+    {"Soft Thru",     ui::MENU_TOGGLE, 0, 1,                  1, nullptr,         nullptr, getMidiSoftThru,  setMidiSoftThru,  nullptr},
+    {"Test Note TX",  ui::MENU_ACTION, 0, 0,                  0, nullptr,         nullptr, nullptr,          nullptr,          onMidiTestNote},
+    {"MIDI Panic",    ui::MENU_ACTION, 0, 0,                  0, nullptr,         nullptr, nullptr,          nullptr,          onMidiPanic},
+};
+static constexpr uint8_t kMidiCount = sizeof(kMidiItems) / sizeof(kMidiItems[0]);
+static constexpr uint8_t kMidiVisibleRows = 4;
 
 int32_t getThemeVal(void* rawCtx) {
     auto* ctx = static_cast<MenuContext*>(rawCtx);
@@ -212,6 +418,7 @@ void onMountSd(void* rawCtx) {
 static const ui::MenuItem kMenuItems[] = {
     {"Save Project",  ui::MENU_ACTION, 0,   0,  0, nullptr,     nullptr, nullptr,        nullptr,        onOpenSave},
     {"Load Project",  ui::MENU_ACTION, 0,   0,  0, nullptr,     nullptr, nullptr,        nullptr,        onOpenLoad},
+    {"MIDI Setup",    ui::MENU_ACTION, 0,   0,  0, nullptr,     nullptr, nullptr,        nullptr,        onOpenMidi},
     {"Theme",         ui::MENU_ENUM,   0,   THEME_COUNT - 1, 1, THEME_NAMES, nullptr, getThemeVal, setThemeVal, nullptr},
     {"Swing",         ui::MENU_INT,   50,  75,  2, nullptr,     "%",     getSwingVal,    setSwingVal,    nullptr},
     {"Brightness",    ui::MENU_FLOAT, 20, 100, 10, nullptr,     "%",     getBrightPct,   setBrightPct,   nullptr},
@@ -361,6 +568,40 @@ void menuOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
         handleLoadListInput(state, audio, in);
         return;
     }
+    if (gMode == MENU_MODE_MIDI) {
+        if (in.esc || in.backspace) {
+            gMode = MENU_MODE_MAIN;
+            state.modalOpen = false;
+            state.dirty = true;
+            return;
+        }
+        MenuContext ctx = {&state, &audio};
+        if (ui::handleMenuInput(gMidiMenu, kMidiItems, kMidiCount, kMidiVisibleRows, in, &ctx)) {
+            state.dirty = true;
+        }
+        return;
+    }
+    if (gMode == MENU_MODE_MIDI_TRACKS) {
+        if (in.esc || in.backspace) {
+            gMode = MENU_MODE_MIDI;
+            state.dirty = true;
+            return;
+        }
+        // Quick 1..4 track jump while inside Track Routing
+        if (in.noMod) {
+            for (uint8_t t = 0; t < NUM_TRACKS; ++t) {
+                if (in.keyPressed(static_cast<char>('1' + t))) {
+                    gMidiEditTrack = t;
+                    state.dirty = true;
+                }
+            }
+        }
+        MenuContext ctx = {&state, &audio};
+        if (ui::handleMenuInput(gMidiTrackMenu, kMidiTrackItems, kMidiTrackCount, 4, in, &ctx)) {
+            state.dirty = true;
+        }
+        return;
+    }
 
     MenuContext ctx = {&state, &audio};
     if (ui::handleMenuInput(gMainMenu, kMenuItems, kMenuCount, kMainVisibleRows, in, &ctx)) {
@@ -445,6 +686,70 @@ void menuOnDraw(PondCanvas& canvas, const UiPalette& pal,
             int thumbY = listY + ((sbH - thumbH) * gLoadScroll) / (maxTop > 0 ? maxTop : 1);
             canvas.fillRect(sbX - 1, thumbY, 2, thumbH, pal.cyan);
         }
+    } else if (gMode == MENU_MODE_MIDI) {
+        canvas.fillRect(4, 20, 2, 10, pal.mint);
+        canvas.setTextColor(pal.text);
+        canvas.drawString("MIDI SETUP", 10, 21);
+        canvas.setTextColor(pal.muted);
+        canvas.setTextDatum(top_right);
+        canvas.drawString("G1/G2  ESC:Bk", SCREEN_W - 6, 21);
+        canvas.setTextDatum(top_left);
+        canvas.drawFastHLine(4, 32, SCREEN_W - 8, pal.border);
+
+        MenuContext ctx = {const_cast<DawState*>(&state), nullptr};
+        ui::drawMenuList(canvas, pal, 4, 34, 232, 65,
+                         kMidiItems, kMidiCount, gMidiMenu, &ctx, pal.mint, 16);
+
+        // Live MIDI Activity & Last-Message Monitor footer (y = 102..118)
+        canvas.drawFastHLine(4, 102, SCREEN_W - 8, pal.border);
+        const uint32_t now = platform::nowMs();
+        const bool rxOn = (state.midi.lastRxMs != 0 && (now - state.midi.lastRxMs) < 150U);
+        const bool txOn = (state.midi.lastTxMs != 0 && (now - state.midi.lastTxMs) < 150U);
+
+        canvas.fillRect(6, 109, 4, 4, rxOn ? pal.mint : pal.border);
+        canvas.setTextColor(rxOn ? pal.mint : pal.muted);
+        canvas.drawString("RX", 13, 107);
+
+        canvas.fillRect(32, 109, 4, 4, txOn ? pal.amber : pal.border);
+        canvas.setTextColor(txOn ? pal.amber : pal.muted);
+        canvas.drawString("TX", 39, 107);
+
+        canvas.setTextColor((rxOn || txOn) ? pal.text : pal.muted);
+        canvas.setTextDatum(top_right);
+        canvas.drawString(state.midi.lastMsg, SCREEN_W - 6, 107);
+        canvas.setTextDatum(top_left);
+        return;
+    } else if (gMode == MENU_MODE_MIDI_TRACKS) {
+        canvas.fillRect(4, 20, 2, 10, trackColor(pal, gMidiEditTrack));
+        canvas.setTextColor(pal.text);
+        canvas.drawString("TRACK MIDI OUT", 10, 21);
+        canvas.setTextColor(pal.muted);
+        canvas.setTextDatum(top_right);
+        canvas.drawString("1-4:Trk ESC:Bk", SCREEN_W - 6, 21);
+        canvas.setTextDatum(top_left);
+        canvas.drawFastHLine(4, 32, SCREEN_W - 8, pal.border);
+
+        MenuContext ctx = {const_cast<DawState*>(&state), nullptr};
+        ui::drawMenuList(canvas, pal, 4, 34, 232, 65,
+                         kMidiTrackItems, kMidiTrackCount, gMidiTrackMenu, &ctx,
+                         trackColor(pal, gMidiEditTrack), 16);
+
+        // Compact 4-track routing overview footer (I=INT, E=EXT, B=BOTH + Channel)
+        canvas.drawFastHLine(4, 102, SCREEN_W - 8, pal.border);
+        static const char ROUTE_CH[ROUTE_COUNT] = {'I', 'E', 'B'};
+        for (uint8_t t = 0; t < NUM_TRACKS; ++t) {
+            int fx = 4 + t * 59;
+            TrackOutRoute rt = state.midi.trackRoute[t];
+            uint8_t ch = static_cast<uint8_t>((state.midi.trackOutCh[t] & 0x0FU) + 1U);
+            uint16_t col = (t == gMidiEditTrack) ? pal.text
+                         : (rt == ROUTE_EXT ? pal.amber
+                         : (rt == ROUTE_BOTH ? pal.mint : pal.muted));
+            char cell[12];
+            snprintf(cell, sizeof(cell), "%u:%c/C%u", t + 1U, ROUTE_CH[rt], ch);
+            canvas.setTextColor(col);
+            canvas.drawString(cell, fx, 107);
+        }
+        return;
     } else {
         // Main scrollable Settings & File Menu (y = 20..97)
         MenuContext ctx = {const_cast<DawState*>(&state), nullptr};

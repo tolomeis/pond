@@ -44,8 +44,10 @@ bool GuiManager::renderIfNeeded(DawState& state, const AudioTelemetry& telemetry
     bool playChanged = (telemetry.playing != _lastPlaying);
     bool toastChanged = (toastActive != _lastToastActive);
 
-    // Lightweight ~12 FPS refresh while meters/pulses are actively moving (plus 1 final clear frame)
-    bool metersMoving = (telemetry.peakL > 0.02f || telemetry.peakR > 0.02f);
+    // Lightweight ~12 FPS refresh while meters/pulses/MIDI LEDs are actively moving (plus 1 clear frame)
+    const bool midiRxActive = (state.midi.lastRxMs != 0 && (now - state.midi.lastRxMs) < 150U);
+    const bool midiTxActive = (state.midi.lastTxMs != 0 && (now - state.midi.lastTxMs) < 150U);
+    bool metersMoving = (telemetry.peakL > 0.02f || telemetry.peakR > 0.02f || midiRxActive || midiTxActive);
     for (int t = 0; t < NUM_TRACKS; ++t) {
         if (telemetry.trackPulse[t] > 0) metersMoving = true;
     }
@@ -157,7 +159,7 @@ void GuiManager::drawTopBar(const DawState& state, const AudioTelemetry& telemet
     _canvas.drawString(buf, 147, 4);
 
     // Borderless LED-tick VU bar
-    ui::drawVuMini(_canvas, _pal, 174, 4, 34, 8, telemetry.peakL, telemetry.peakR);
+    ui::drawVuMini(_canvas, _pal, 169, 4, 32, 8, telemetry.peakL, telemetry.peakR);
 
     // Core 0 Audio DSP load %
     uint32_t loadPct = 0;
@@ -167,9 +169,22 @@ void GuiManager::drawTopBar(const DawState& state, const AudioTelemetry& telemet
     }
     snprintf(buf, sizeof(buf), "%2lu%%", static_cast<unsigned long>(loadPct));
     _canvas.setTextColor(loadPct > 75 ? _pal.coral : _pal.muted);
-    _canvas.setTextDatum(top_right);
-    _canvas.drawString(buf, SCREEN_W - 4, 4);
-    _canvas.setTextDatum(top_left);
+    _canvas.drawString(buf, 206, 4);
+
+    // Grove MIDI activity badge ('M': Mint on RX, Amber on TX, Cyan when active, muted when all off)
+    const uint32_t now = platform::nowMs();
+    const bool rxActive = (state.midi.lastRxMs != 0 && (now - state.midi.lastRxMs) < 150U);
+    const bool txActive = (state.midi.lastTxMs != 0 && (now - state.midi.lastTxMs) < 150U);
+    const bool midiEnabled = (state.midi.inMode != MIDI_IN_OFF) ||
+                             (state.midi.outMode != MIDI_OUT_OFF) ||
+                             (state.midi.clockMode != MIDI_CLK_OFF) ||
+                             state.midi.softThru;
+    uint16_t midiCol = rxActive ? _pal.mint
+                     : txActive ? _pal.amber
+                     : midiEnabled ? _pal.cyan
+                     : _pal.border;
+    _canvas.setTextColor(midiCol);
+    _canvas.drawString("M", 230, 4);
 }
 
 void GuiManager::drawHelpOverlay(const DawState& state) {
