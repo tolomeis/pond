@@ -14,7 +14,7 @@
 namespace pond {
 
 static const char* const ENGINE_SHORT_NAMES[ENGINE_COUNT] = {
-    "JUNO", "DX7", "PIANO", "808DR"
+    "JUNO", "DX7", "PIANO", "ANALOG", "ADDIT", "808DR"
 };
 
 // Authentic AMY Juno-6 patch names (AMY patch numbers 0..39; 40..127 fall back to numbered label)
@@ -80,6 +80,11 @@ static inline void formatPatchLabel(EngineType engine, uint8_t patchIdx, char* o
             snprintf(out, outLen, "%s", PIANO_NAMES[patchIdx % 4]);
             break;
         }
+        case ENGINE_ANALOG:
+        case ENGINE_ADDITIVE:
+            snprintf(out, outLen, "%c%02u %s", engine == ENGINE_ANALOG ? 'A' : 'H',
+                     patchIdx % ENGINE_PRESET_COUNT + 1, enginePresetName(engine, patchIdx));
+            break;
         case ENGINE_DRUMS:
             snprintf(out, outLen, "TR-808 Drum Kit");
             break;

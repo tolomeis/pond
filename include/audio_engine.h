@@ -199,7 +199,7 @@ private:
      * Goes straight to AMY's oscillator state: LFOs do this constantly, and an `amy_event` costs up to
      * ~500 us on the ESP32-S3. Safe because only this thread applies events and starts rendering.
      */
-    void writeFilter(uint8_t track, uint8_t type, float freqHz, float q);
+    void writeFilter(uint8_t track, uint8_t type, float freqHz, float q, float envOctaves = 0.0f);
 
     /** @brief AMY per-bus hook: applies the track level, collects the FX sends and mixes the wet signal into the last bus. */
     static void busHook(uint16_t bus, int32_t* buf, uint16_t len);

@@ -57,7 +57,9 @@ bool GuiManager::renderIfNeeded(DawState& state, const AudioTelemetry& telemetry
     const ViewDef& vdef = getViewDef(state.view);
 
     bool needFull = state.dirty || stepChanged || playChanged;
-    if (animDue && !state.showHelp && vdef.animCenter) {
+    // The OSC graphs move along with the sound
+    const bool oscPage = state.view == VIEW_SYNTH && state.synthPage == SYNTH_PAGE_OSC;
+    if (animDue && !state.showHelp && (vdef.animCenter || oscPage)) {
         needFull = true;
     }
 

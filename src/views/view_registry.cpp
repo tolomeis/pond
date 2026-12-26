@@ -70,8 +70,8 @@ static const ViewDef kViews[VIEW_COUNT] = {
         "SYNTH",
         {
             ";/. Pick row  ,// Change  ' Engine",
-            "v/ENT: FLT>ENV>LFO>FX   BS: Reset",
-            "Knobs: q/w a/s e/r d/f t/y  x/z:Mode",
+            "v/ENT: OSC>FLT>ENV>LFO>FX BS:Reset",
+            "q/w a/s e/r d/f t/y g/h:Knob x:Mode",
             "REC+PLAY: records knobs  DEL: Clear"
         },
         false,

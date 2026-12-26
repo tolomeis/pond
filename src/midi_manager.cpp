@@ -359,9 +359,8 @@ void MidiManager::handleChannelMessage(uint8_t status, uint8_t d0, uint8_t d1,
         case 0xC0U: { // Program Change -> Track Patch
             if (!state.midi.inCc || trIdx >= NUM_MELODIC_TRACKS) break;
             TrackConfig& tr = state.tracks[trIdx];
-            uint8_t maxP = (tr.engine == ENGINE_PIANO) ? 4 : 128;
-            tr.patchIdx = static_cast<uint8_t>(d0 % maxP);
-            tr.resetParams(PF_FILTER | PF_ADSR);
+            tr.patchIdx = static_cast<uint8_t>(d0 % enginePatchCount(tr.engine));
+            tr.loadPatchDefaults();
             audio.setTrackPatch(trIdx, tr.engine, tr.patchIdx);
             snprintf(state.midi.lastMsg, sizeof(state.midi.lastMsg),
                      "C%u PC:%u", static_cast<unsigned>(ch0 + 1U), static_cast<unsigned>(d0));

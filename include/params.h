@@ -32,6 +32,12 @@ enum ParamId : uint8_t {
     P_LFO_DEST,
     P_DELAY_SEND,
     P_REVERB_SEND,
+    P_OSC1, ///< ANALOG / ADDITIVE engine knobs; see `engineParamName()` for what each one is
+    P_OSC2,
+    P_OSC3,
+    P_OSC4,
+    P_OSC5,
+    P_OSC6,
     TRACK_PARAM_COUNT,
 
     // Shared by all tracks (stored in `DawState::globals[]`)
@@ -53,7 +59,8 @@ enum ParamFlags : uint8_t {
     PF_LFO     = 0x08,
     PF_FX      = 0x10,
     PF_MELODIC = 0x20, ///< Has no effect on the drum track
-    PF_MOD     = 0x40  ///< Can be motion-recorded
+    PF_MOD     = 0x40, ///< Can be motion-recorded
+    PF_OSC     = 0x80  ///< Knobs of the ANALOG / ADDITIVE engines
 };
 
 enum ParamFormat : uint8_t { FMT_PERCENT = 0, FMT_HZ, FMT_Q, FMT_ATTACK, FMT_ENV_TIME, FMT_ENUM };
@@ -83,6 +90,23 @@ float paramNorm(uint8_t id, float v);
 /** @brief Writes a short readable value such as `1.2k`, `45%` or `1/8D`. */
 void formatParam(uint8_t id, float v, char* out, size_t outLen);
 
+// ---- ANALOG / ADDITIVE engines (`engine` is an `EngineType`) -------------------
+
+/** @brief Name of a parameter as shown for `engine`; OSC knobs have engine-specific names. */
+const char* engineParamName(uint8_t engine, uint8_t id);
+
+/** @brief What an OSC knob does, in at most 16 characters ("" for other knobs). */
+const char* engineParamHint(uint8_t engine, uint8_t id);
+
+/** @brief Like `formatParam()`, but aware of engine-specific knobs and LFO destinations. */
+void formatEngineParam(uint8_t engine, uint8_t id, float v, char* out, size_t outLen);
+
+/** @brief Value of `id` in one of the engine's presets. False if the preset does not define it. */
+bool enginePresetValue(uint8_t engine, uint8_t patch, uint8_t id, float& out);
+
+const char* enginePresetName(uint8_t engine, uint8_t patch);
+static constexpr int ENGINE_PRESET_COUNT = 8;
+
 // ---- Option tables -----------------------------------------------------------
 
 enum LfoShape : uint8_t { LFO_SINE = 0, LFO_TRIANGLE, LFO_SAW, LFO_SQUARE, LFO_RANDOM, LFO_SHAPE_COUNT };
@@ -90,9 +114,10 @@ enum LfoShape : uint8_t { LFO_SINE = 0, LFO_TRIANGLE, LFO_SAW, LFO_SQUARE, LFO_R
 static constexpr int LFO_RATE_COUNT = 10;
 extern const float LFO_RATE_BEATS[LFO_RATE_COUNT];     ///< Length of one LFO cycle in beats
 
-static constexpr int LFO_DEST_COUNT = 5;
+static constexpr int LFO_DEST_COUNT = 7;
 extern const ParamId LFO_DEST_PARAM[LFO_DEST_COUNT];   ///< Parameter moved by each destination
 static constexpr int LFO_DEST_FIRST_DRUM = 2;          ///< First destination that works on drums
+static constexpr int LFO_DEST_FIRST_OSC = 5;           ///< First destination that needs an engine with OSC knobs
 
 static constexpr int DELAY_TIME_COUNT = 5;
 extern const float DELAY_TIME_BEATS[DELAY_TIME_COUNT];

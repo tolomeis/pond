@@ -67,8 +67,8 @@ void pushFullState(DawState& state, AudioEngine& audio);
 /** @brief Advances or rewinds a melodic track's preset index by `delta` (wrapping cleanly). */
 void cycleTrackPatch(DawState& state, AudioEngine& audio, uint8_t track, int delta);
 
-/** @brief Cycles a melodic track's synth engine: `ENGINE_JUNO -> ENGINE_DX7 -> ENGINE_PIANO`. */
-void cycleTrackEngine(DawState& state, AudioEngine& audio, uint8_t track);
+/** @brief Steps a melodic track through JUNO, DX7, PIANO, ANALOG and ADDITIVE. */
+void cycleTrackEngine(DawState& state, AudioEngine& audio, uint8_t track, int delta = +1);
 
 /** @brief Adjusts global BPM by `delta` (clamped 40..240), updates Core 0, and shows a toast. */
 void adjustBpm(DawState& state, AudioEngine& audio, int delta);

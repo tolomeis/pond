@@ -146,6 +146,8 @@ inline uint16_t engineColor(const UiPalette& pal, EngineType engine) {
         case ENGINE_JUNO:  return pal.cyan;
         case ENGINE_DX7:   return pal.amber;
         case ENGINE_PIANO: return pal.mint;
+        case ENGINE_ANALOG:   return pal.amber;
+        case ENGINE_ADDITIVE: return pal.violet;
         case ENGINE_DRUMS: return pal.coral;
         default:           return pal.cyan;
     }

@@ -248,16 +248,20 @@ void setParam(DawState& state, AudioEngine& audio, uint8_t track, ParamId id, fl
 void nudgeParam(DawState& state, AudioEngine& audio, uint8_t track, ParamId id, int dir, bool fine) {
     const ParamDef& def = paramDef(id);
     float v = state.param(track, id) + static_cast<float>(dir) * def.step * ((fine && !def.options) ? 0.3f : 1.0f);
-    // Only offer LFO destinations that exist on drums
-    if (id == P_LFO_DEST && track == DRUM_TRACK && v < LFO_DEST_FIRST_DRUM) {
-        v = static_cast<float>(dir > 0 ? LFO_DEST_FIRST_DRUM : LFO_DEST_COUNT - 1);
+    // Only offer LFO destinations this track has; they wrap around
+    if (id == P_LFO_DEST) {
+        const float last = static_cast<float>((isNativeEngine(state.tracks[track].engine) ? LFO_DEST_COUNT : LFO_DEST_FIRST_OSC) - 1);
+        const float first = (track == DRUM_TRACK) ? static_cast<float>(LFO_DEST_FIRST_DRUM) : 0.0f;
+        if (v > last) v = first;
+        if (v < first) v = (dir > 0) ? first : last;
     }
     setParam(state, audio, track, id, v);
 
     char val[12], msg[32];
-    formatParam(id, state.param(track, id), val, sizeof(val));
+    const uint8_t engine = state.tracks[track].engine;
+    formatEngineParam(engine, id, state.param(track, id), val, sizeof(val));
     if (isGlobalParam(id)) snprintf(msg, sizeof(msg), "FX %s %s", def.name, val);
-    else snprintf(msg, sizeof(msg), "T%u %s %s", track + 1U, def.name, val);
+    else snprintf(msg, sizeof(msg), "T%u %s %s", track + 1U, engineParamName(engine, id), val);
     if (state.toastUntilMs <= platform::nowMs() || strncmp(state.toastText, "NOT ENOUGH", 10) != 0) {
         showToast(state, msg, 700);
     }
@@ -317,7 +321,7 @@ void clearMotion(DawState& state, uint8_t track) {
 
 void pushFullState(DawState& state, AudioEngine& audio) {
     // One burst must fit the audio command queue (128) with room for what is already waiting
-    static_assert(NUM_TRACKS * (TRACK_PARAM_COUNT + 2) + GLOBAL_PARAM_COUNT + 8 <= 96, "enlarge _cmdQueue");
+    static_assert(NUM_TRACKS * (TRACK_PARAM_COUNT + 2) + GLOBAL_PARAM_COUNT + 8 <= 112, "enlarge _cmdQueue");
 
     releaseAllNotes(state, audio);
     state.liveRec = false;
@@ -343,6 +347,7 @@ void pushFullState(DawState& state, AudioEngine& audio) {
             const uint8_t flags = paramDef(id).flags;
             if ((flags & PF_FILTER) && !tr.filterOverride) continue; // Keep the factory patch sound
             if ((flags & PF_ADSR) && !tr.adsrOverride) continue;
+            if ((flags & PF_OSC) && !isNativeEngine(tr.engine)) continue;
             audio.setParam(t, static_cast<ParamId>(id), tr.p[id]);
         }
         audio.setTrackMute(t, tr.muted);
@@ -353,10 +358,10 @@ void pushFullState(DawState& state, AudioEngine& audio) {
 void cycleTrackPatch(DawState& state, AudioEngine& audio, uint8_t track, int delta) {
     if (track >= NUM_MELODIC_TRACKS) return;
     TrackConfig& tr = state.tracks[track];
-    uint8_t maxP = (tr.engine == ENGINE_PIANO) ? 4 : 128;
+    const uint8_t maxP = enginePatchCount(tr.engine);
     int next = (static_cast<int>(tr.patchIdx) + delta + maxP) % maxP;
     tr.patchIdx = static_cast<uint8_t>(next);
-    tr.resetParams(PF_FILTER | PF_ADSR);
+    tr.loadPatchDefaults();
     releaseAllNotes(state, audio);
     audio.setTrackPatch(track, tr.engine, tr.patchIdx);
 
@@ -365,15 +370,18 @@ void cycleTrackPatch(DawState& state, AudioEngine& audio, uint8_t track, int del
     showToast(state, lbl);
 }
 
-void cycleTrackEngine(DawState& state, AudioEngine& audio, uint8_t track) {
+void cycleTrackEngine(DawState& state, AudioEngine& audio, uint8_t track, int delta) {
     if (track >= NUM_MELODIC_TRACKS) return;
     TrackConfig& tr = state.tracks[track];
-    EngineType next = static_cast<EngineType>((tr.engine + 1) % 3); // JUNO -> DX7 -> PIANO
+    const EngineType next = static_cast<EngineType>((tr.engine + ENGINE_DRUMS + delta) % ENGINE_DRUMS);
     tr.engine = next;
     tr.patchIdx = 0;
-    tr.resetParams(PF_FILTER | PF_ADSR);
+    tr.loadPatchDefaults();
     releaseAllNotes(state, audio);
     audio.setTrackPatch(track, tr.engine, tr.patchIdx);
+    // Land on the page that shapes the new engine
+    if (isNativeEngine(next)) state.synthPage = SYNTH_PAGE_OSC;
+    else if (state.synthPage == SYNTH_PAGE_OSC) state.synthPage = SYNTH_PAGE_FILTER;
 
     char msg[32];
     snprintf(msg, sizeof(msg), "T%u ENG: %s", track + 1, ENGINE_SHORT_NAMES[next]);

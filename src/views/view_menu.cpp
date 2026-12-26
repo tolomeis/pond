@@ -359,7 +359,7 @@ void onNewBlankSong(void* rawCtx) {
     st.bpm = 120;
     st.swingPct = 50;
     for (uint8_t t = 0; t < NUM_MELODIC_TRACKS; ++t) {
-        st.tracks[t].resetParams(PF_FILTER | PF_ADSR);
+        st.tracks[t].loadPatchDefaults();
     }
     for (TrackConfig& tr : st.tracks) {
         tr.resetParams(PF_LFO | PF_FX);

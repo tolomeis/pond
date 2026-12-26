@@ -19,6 +19,7 @@
 
 #include "audio_engine.h"
 #include "platform_hal.h"
+#include "native_engines.h"
 
 #ifdef POND_PLATFORM_LINUX
 extern "C" {
@@ -474,6 +475,7 @@ uint8_t AudioEngine::synthChannelForTrack(uint8_t track) const {
 uint8_t AudioEngine::voicesForTrack(uint8_t track) const {
     if (track >= NUM_MELODIC_TRACKS) return 1;
     const TrackConfig& tr = _tracks[track];
+    if (isNativeEngine(tr.engine)) return (track == 1) ? 1 : 4; // One cheap oscillator per voice
     if (tr.engine == ENGINE_PIANO && (tr.patchIdx % 4) == 3) {
         // Patch 256 (partial grand) uses 25 oscs/voice: T0=2v, T1=1v, T2=1v -> max 4*25 + 38 drums = 138 oscs
         return (track == 0) ? 2 : 1;
@@ -521,12 +523,12 @@ void AudioEngine::configureSynthTrack(uint8_t track, EngineType engine, uint8_t 
     if (track >= NUM_MELODIC_TRACKS) return;
     _tracks[track].engine = engine;
     _tracks[track].patchIdx = patchIdx;
-    _tracks[track].resetParams(PF_FILTER | PF_ADSR);
+    _tracks[track].loadPatchDefaults();
     _factoryFilter[track].valid = false;
     _factoryAdsr[track].valid = false;
     // Forget filter/envelope modulation so `tickModulation()` re-applies it to the new patch
     for (uint8_t id = 0; id < TRACK_PARAM_COUNT; ++id) {
-        if (paramDef(id).flags & (PF_FILTER | PF_ADSR)) _modMask[track] &= ~paramBit(id);
+        if (paramDef(id).flags & (PF_FILTER | PF_ADSR | PF_OSC)) _modMask[track] &= ~paramBit(id);
     }
     syncEffective(track);
     _pendingFilterSnapshot[track] = true;
@@ -558,6 +560,29 @@ void AudioEngine::configureSynthTrack(uint8_t track, EngineType engine, uint8_t 
     e.synth = synthCh;
     e.bus = track; // One AMY bus per track, for the FX sends
     e.synth_flags = SYNTH_FLAGS_NO_NOTE_WARNINGS;
+    native::configure(track, engine, voices, &_eff[track][P_OSC1]);
+    if (isNativeEngine(engine)) {
+        e.num_voices = voices;
+        e.oscs_per_voice = 1;
+        amy_add_event(&e);
+
+        amy_event osc = amy_default_event();
+        osc.synth = synthCh;
+        osc.osc = 0;
+        osc.bus = track;
+        osc.wave = CUSTOM;
+        osc.freq_coefs[COEF_CONST] = 440.0f;
+        osc.freq_coefs[COEF_NOTE] = 1.0f;
+        osc.freq_coefs[COEF_BEND] = 1.0f;
+        osc.amp_coefs[COEF_CONST] = 1.0f;
+        osc.amp_coefs[COEF_VEL] = 1.0f;
+        osc.amp_coefs[COEF_EG0] = 1.0f;
+        amy_add_event(&osc);
+        amy_execute_deltas(); // The filter is written straight to the oscillators, so they must exist
+        _pendingFilterSnapshot[track] = false;
+        applyParamGroups(track, PF_FILTER | PF_ADSR);
+        return;
+    }
     switch (engine) {
         case ENGINE_JUNO:
             e.num_voices = voices;
@@ -621,7 +646,10 @@ void AudioEngine::initAmy() {
     cfg.features.reverb = 0;
     cfg.features.chorus = 0;
     cfg.features.echo = 0;
-    cfg.features.custom = 0;
+    cfg.features.custom = 1; // Pond's own engines
+    static bool customSet = false;
+    if (!customSet) amy_set_custom(native::oscillator());
+    customSet = true;
     cfg.features.partials = 1; // Needed for patch 256 (2v Grand)
 #ifndef POND_PLATFORM_LINUX
     // Split osc rendering across both cores (this task on Core 1 + AMY's helper on Core 0)
@@ -1076,6 +1104,7 @@ void AudioEngine::syncEffective(uint8_t track) {
 
 void AudioEngine::applyParamGroups(uint8_t track, uint8_t groups) {
     if (track >= NUM_MELODIC_TRACKS) return;
+    if ((groups & PF_OSC) && _tracks[track].engine == ENGINE_ANALOG) groups |= PF_FILTER; // FENV
     if (groups & PF_FILTER) {
         if (_tracks[track].filterOverride || (_modMask[track] & FILTER_KNOBS)) applyTrackFilter(track);
         else restoreFactoryFilter(track);
@@ -1479,7 +1508,7 @@ void AudioEngine::restoreFactoryFilter(uint8_t track) {
     if (ff.valid) writeFilter(track, ff.filterType, ff.hasFreq ? ff.freqHz : 0.0f, ff.resonance);
 }
 
-void AudioEngine::writeFilter(uint8_t track, uint8_t type, float freqHz, float q) {
+void AudioEngine::writeFilter(uint8_t track, uint8_t type, float freqHz, float q, float envOctaves) {
     uint16_t voices[MAX_VOICES_PER_INSTRUMENT];
     const int count = instrument_get_num_voices(synthChannelForTrack(track), voices);
     for (int i = 0; i < count; ++i) {
@@ -1492,6 +1521,7 @@ void AudioEngine::writeFilter(uint8_t track, uint8_t type, float freqHz, float q
         }
         if (freqHz > 0.0f) osc.filter_logfreq_coefs[COEF_CONST] = logfreq_of_freq(freqHz);
         osc.resonance = q;
+        if (isNativeEngine(_tracks[track].engine)) osc.filter_logfreq_coefs[COEF_EG1] = envOctaves;
     }
 }
 
@@ -1567,6 +1597,15 @@ void AudioEngine::applyTrackAdsr(uint8_t track) {
             e.eg0_times[i] = 0; e.eg0_values[i] = susLvl;  // Hold sustain across any extra slots
         }
         e.eg0_times[n - 1] = relMs; e.eg0_values[n - 1] = 0.0f; // Final slot = Release -> 0 on note-off
+
+        if (tr.engine == ENGINE_ANALOG) {
+            // Filter envelope: opens with the attack and always falls back, for plucks and acid lines
+            e.eg_type[1] = ENVELOPE_NORMAL;
+            e.bp_is_set[1] = 1;
+            e.eg1_times[0] = atkMs; e.eg1_values[0] = 1.0f;
+            e.eg1_times[1] = decMs; e.eg1_values[1] = 0.0f;
+            e.eg1_times[2] = relMs; e.eg1_values[2] = 0.0f;
+        }
     }
 
     amy_add_event(&e);
@@ -1591,7 +1630,8 @@ void AudioEngine::applyTrackFilter(uint8_t track) {
 
     writeFilter(track, keepFactoryType ? ff.filterType : static_cast<uint8_t>(tr.p[P_FILTER_TYPE]),
                 cutoffNormToHz(_eff[track][P_CUTOFF]),
-                resonanceNormToQ(_eff[track][P_RESONANCE])); // Safe Q >= 0.7 (AMY divides by resonance!)
+                resonanceNormToQ(_eff[track][P_RESONANCE]), // Safe Q >= 0.7 (AMY divides by resonance!)
+                tr.engine == ENGINE_ANALOG ? _eff[track][P_OSC6] * 6.0f : 0.0f);
 }
 
 int16_t* AudioEngine::renderOneBlock() {
