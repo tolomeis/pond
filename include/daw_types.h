@@ -349,7 +349,7 @@ struct AudioCmd {
 struct AudioTelemetry {
     volatile float peakL;                  // Left VU peak (0.0..1.0), decays smoothly
     volatile float peakR;                  // Right VU peak (0.0..1.0), decays smoothly
-    volatile uint32_t renderUs;            // Peak-held time to produce one audio block (microseconds)
+    volatile uint32_t renderUs;            // Average time to produce one audio block (microseconds)
     volatile uint32_t dropouts;            // Times the speaker ran out of audio since boot
     volatile uint32_t blockUs;             // Real-time budget per audio block (~2902 us at 128s)
     volatile uint16_t stepPos;             // Atomic packed (currentStep << 8) | stepFrac (0..255)

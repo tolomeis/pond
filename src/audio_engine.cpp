@@ -40,6 +40,11 @@ extern "C" {
 #include <math.h>
 #include <string.h>
 
+extern "C" { // AMY internals (patches.c, instrument.c) that amy.h does not declare
+extern uint16_t* voice_to_base_osc;
+int instrument_get_num_voices(int instrument_number, uint16_t* amy_voices);
+}
+
 namespace pond {
 
 #ifndef AMY_USE_FIXEDPOINT
@@ -1471,18 +1476,23 @@ void AudioEngine::snapshotFactoryFilter(uint8_t track) {
 void AudioEngine::restoreFactoryFilter(uint8_t track) {
     if (track >= NUM_MELODIC_TRACKS) return;
     const FactoryFilter& ff = _factoryFilter[track];
-    if (!ff.valid) return;
+    if (ff.valid) writeFilter(track, ff.filterType, ff.hasFreq ? ff.freqHz : 0.0f, ff.resonance);
+}
 
-    // Restores osc 0's exact factory filter settings in ~10 us (zero patch reload, zero dropout!)
-    amy_event e = amy_default_event();
-    e.synth = synthChannelForTrack(track);
-    e.osc = 0;
-    e.filter_type = ff.filterType;
-    if (ff.hasFreq) {
-        e.filter_freq_coefs[0] = ff.freqHz;
+void AudioEngine::writeFilter(uint8_t track, uint8_t type, float freqHz, float q) {
+    uint16_t voices[MAX_VOICES_PER_INSTRUMENT];
+    const int count = instrument_get_num_voices(synthChannelForTrack(track), voices);
+    for (int i = 0; i < count; ++i) {
+        const uint16_t base = voice_to_base_osc[voices[i]];
+        if (base == UINT16_MAX || synth[base] == nullptr) continue;
+        synthinfo& osc = *synth[base];
+        if (osc.filter_type != type) {
+            reset_filter(base); // State of one filter type would ring in another
+            osc.filter_type = type;
+        }
+        if (freqHz > 0.0f) osc.filter_logfreq_coefs[COEF_CONST] = logfreq_of_freq(freqHz);
+        osc.resonance = q;
     }
-    e.resonance = ff.resonance;
-    amy_add_event(&e);
 }
 
 void AudioEngine::restoreFactoryAdsr(uint8_t track) {
@@ -1579,13 +1589,9 @@ void AudioEngine::applyTrackFilter(uint8_t track) {
     const FactoryFilter& ff = _factoryFilter[track];
     const bool keepFactoryType = !tr.filterOverride && ff.valid && ff.filterType != FILTER_NONE;
 
-    amy_event e = amy_default_event();
-    e.synth = synthChannelForTrack(track);
-    e.osc = 0;
-    e.filter_type = keepFactoryType ? ff.filterType : static_cast<uint8_t>(tr.p[P_FILTER_TYPE]);
-    e.filter_freq_coefs[0] = cutoffNormToHz(_eff[track][P_CUTOFF]);
-    e.resonance = resonanceNormToQ(_eff[track][P_RESONANCE]); // Safe Q >= 0.7 (AMY divides by resonance!)
-    amy_add_event(&e);
+    writeFilter(track, keepFactoryType ? ff.filterType : static_cast<uint8_t>(tr.p[P_FILTER_TYPE]),
+                cutoffNormToHz(_eff[track][P_CUTOFF]),
+                resonanceNormToQ(_eff[track][P_RESONANCE])); // Safe Q >= 0.7 (AMY divides by resonance!)
 }
 
 int16_t* AudioEngine::renderOneBlock() {
@@ -1620,10 +1626,10 @@ int16_t* AudioEngine::renderOneBlock() {
         }
     }
 
-    // DSP load includes commands, sequencer and modulation. Held for ~1 s so the GUI can't miss a spike.
-    const uint32_t dt = platform::nowUs() - t0;
-    const uint32_t prevUs = _telemetry.renderUs;
-    _telemetry.renderUs = (dt > prevUs) ? dt : ((prevUs * 255U + dt) / 256U);
+    // Average DSP load, including commands, sequencer and modulation. Single blocks may exceed the budget
+    // when a step starts several notes; the speaker queue absorbs that (see `_telemetry.dropouts`).
+    _renderUsAvg += (static_cast<float>(platform::nowUs() - t0) - _renderUsAvg) * (1.0f / 64.0f);
+    _telemetry.renderUs = static_cast<uint32_t>(_renderUsAvg);
     if (_telemetry.bootStage < 4) _telemetry.bootStage = 4;
 
     if (!rendered) {
