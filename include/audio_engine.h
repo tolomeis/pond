@@ -15,6 +15,7 @@
 #pragma once
 
 #include "daw_types.h"
+#include "fx_bus.h"
 #include "spsc_queue.h"
 #ifndef POND_PLATFORM_LINUX
 #include <freertos/FreeRTOS.h>
@@ -66,25 +67,6 @@ public:
     /** @brief Switches a melodic track's synth engine (Juno/DX7/Piano) and preset index. */
     void setTrackPatch(uint8_t track, EngineType engine, uint8_t patchIdx);
 
-    // /**
-    //  * @brief Updates a single 16th-note step in a melodic track's pattern on Core 0.
-    //  * @param skipOnce If true (Live REC rounded forward), suppresses re-triggering this step once to prevent flams.
-    //  */
-    // void setMelodicStep(uint8_t track, uint8_t step, const MelodicStep& st, bool skipOnce = false);
-
-    // /**
-    //  * @brief Updates the 8-lane hit and accent bitmasks for one drum step (0..15).
-    //  * @param skipLaneMask Bitmask of lanes recorded ahead of the beat to skip once on the upcoming step.
-    //  */
-    // void setDrumStep(uint8_t step, uint8_t hitMask, uint8_t accentMask, uint8_t skipLaneMask = 0);
-
-    // /**
-    //  * @brief Clears all 16 steps of a track.
-    //  * @param track    Track index (0..2 melodic, 3 drums).
-    //  * @param drumLane For track 3 only: 0..7 clears one drum lane; `0xFF` clears all 8 lanes.
-    //  */
-    // void clearTrack(uint8_t track, uint8_t drumLane = 0xFF);
-
     /** @brief Sets hardware speaker master volume (`vol` clamped to [0.0, 1.0]). */
     void setMasterVolume(float vol);
 
@@ -103,11 +85,14 @@ public:
     /** @brief Mutes or unmutes a track (silencing any held sequencer note if muted). */
     void setTrackMute(uint8_t track, bool muted);
 
-    /** @brief Sets per-track mix level (`AMY synth_level` in [0.0, 1.0]) without altering note timbre. */
-    void setTrackVolume(uint8_t track, float vol);
+    /** @brief Sets any track or global parameter (`track` is ignored for globals). */
+    void setParam(uint8_t track, ParamId id, float value);
 
-    /** @brief Sets a unified synth parameter (`PARAM_CUTOFF`, `PARAM_RESONANCE`, `PARAM_FILTER_TYPE`, ...). */
-    void setSynthParam(uint8_t track, SynthParam param, float value);
+    /** @brief Returns a melodic track's `PF_FILTER` or `PF_ADSR` group to its factory patch sound. */
+    void resetParams(uint8_t track, uint8_t group);
+
+    /** @brief Allocates effect memory that is about to be used (UI thread). False if RAM is too low. */
+    bool prepareFx(bool delay, bool reverb);
 
     /** @brief Sets the active 8-slot pattern bank (double-buffered between cores). */
     void setPatternBank(const PatternBank* pat);
@@ -120,9 +105,6 @@ public:
 
     /** @brief Sets single-pattern loop lock (true = repeat current slot, false = cycle enabled slots). */
     void setLoopSingle(bool loop);
-
-    //! we don't need this because we can just write to the pattern directly and it will be reflected in the pattern bank
-    // void enablePattern(uint8_t patternIdx, bool enabled);
 
     /** @brief Skips the next step for a melodic track (we need this to suppress flams during Live REC). */
     void skipNextStepOnce(uint8_t track, uint8_t step, uint8_t drumLaneMask = 0);
@@ -190,7 +172,31 @@ private:
     /** @brief Sends `_tracks[track]`'s live ADSR breakpoints to AMY osc 0 (`eg0` on Juno/Piano, `eg1` on DX7). */
     void applyTrackAdsr(uint8_t track);
 
-    /** @brief Sends `_tracks[track].volume` to AMY's per-synth mix level (`synth_level`). */
+    /** @brief Stores a knob value and applies it unless motion or the LFO currently drives that parameter. */
+    void setParamValue(uint8_t track, uint8_t id, float value);
+
+    /** @brief Knob value of `id`, or the factory patch's value while the filter is not overridden. */
+    float baseValue(uint8_t track, uint8_t id) const;
+
+    /** @brief Copies `baseValue()` into `_eff` for every parameter nothing is modulating. */
+    void syncEffective(uint8_t track);
+
+    /** @brief Sends the AMY state behind the given `ParamFlags` groups from `_eff`. */
+    void applyParamGroups(uint8_t track, uint8_t groups);
+
+    /** @brief Moves motion lanes and LFOs forward (one track per block, i.e. ~86 updates/s each). */
+    void tickModulation();
+
+    /** @brief Value of a motion lane at the playhead, gliding between neighbouring recorded steps. */
+    bool motionValue(const MotionLane& lane, float& out) const;
+
+    /** @brief Sets the 3-band EQ of one track's AMY bus. */
+    static void setBusEq(uint8_t bus, float lowDb, float midDb, float highDb);
+
+    /** @brief AMY per-bus hook: collects the FX sends and mixes the wet signal into the last bus. */
+    static void busHook(uint16_t bus, int32_t* buf, uint16_t len);
+
+    /** @brief Sends the track's effective volume to AMY's per-synth mix level (`synth_level`). */
     void applyTrackLevel(uint8_t track);
 
     /** @brief Maps `_masterVol` (0..1) through a perceptual curve into AMY's pre-clipper bus volume. */
@@ -276,11 +282,20 @@ private:
     FactoryFilter _factoryFilter[NUM_MELODIC_TRACKS];           ///< Factory osc 0 filter state per melodic track.
     FactoryAdsr _factoryAdsr[NUM_MELODIC_TRACKS];               ///< Factory osc 0 amp envelope per melodic track.
     bool _pendingFilterSnapshot[NUM_MELODIC_TRACKS] = {false, false, false}; ///< Capture after next `amy_update()`.
-    // Pattern _pattern;                      ///< Core 0 mirror of the active 16-step melodic + drum pattern.
     std::atomic<const PatternBank*> _patternBankPtr{nullptr}; ///< pointer to shared pattern bank (double-buffered between cores)
     std::atomic<int8_t> _queuedPattern{-1};                   ///< next pattern in queue (-1 if none; no `const` so exchange/store work)
     std::atomic<bool> _loopSingle{false};                     ///< true = repeat current pattern, false = cycle enabled slots
     uint8_t _currentPlayPattern = 0;                          ///< Index of the pattern currently playing (0..NUM_PATTERNS-1).
+
+    // Modulation: `_eff` is what is really sounding (knob value, replaced by motion, moved by the LFO)
+    float _eff[NUM_TRACKS][TRACK_PARAM_COUNT] = {};
+    float _globals[GLOBAL_PARAM_COUNT] = {};
+    uint32_t _modMask[NUM_TRACKS] = {0};   ///< Bit `id` set while motion or the LFO drives that parameter.
+    float _lfoPhase[NUM_TRACKS] = {0};
+    float _lfoRandom[NUM_TRACKS] = {0};
+    uint32_t _randomState = 0x2F6E2B1U;
+    uint8_t _modTrack = 0;                 ///< Track handled by the next `tickModulation()`.
+    FxBus _fx;
 
     uint16_t _bpm = 120;                   ///< Current sequencer tempo in beats per minute.
     uint8_t _swingPct = 50;                ///< Swing ratio (50 = straight 50/50, 66 = triplet swing).

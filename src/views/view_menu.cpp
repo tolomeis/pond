@@ -54,30 +54,6 @@ int gLoadCursor = 0;
 int gLoadScroll = 0;
 int gDeleteArmedIdx = -1;
 
-// Helper to push an entire newly reset/demo DawState to Core 0
-void pushFullStateToAudio(DawState& state, AudioEngine& audio) {
-    actions::releaseAllNotes(state, audio);
-    state.liveRec = false;
-    audio.stopTransport();
-    audio.allNotesOff();
-
-    audio.setBpm(state.bpm);
-    audio.setSwing(state.swingPct);
-    audio.setLoopSingle(state.loopSinglePattern);
-    audio.setQueuedPattern(static_cast<int8_t>(state.currentPlayPattern));
-
-    state.patternDirty = true;
-    actions::commitPatternIfDirty(state, audio);
-
-    for (uint8_t t = 0; t < NUM_TRACKS; ++t) {
-        if (t < NUM_MELODIC_TRACKS) {
-            audio.setTrackPatch(t, state.tracks[t].engine, state.tracks[t].patchIdx);
-        }
-        audio.setTrackVolume(t, state.tracks[t].volume);
-        audio.setTrackMute(t, state.tracks[t].muted);
-    }
-}
-
 void refreshProjectList() {
     gProjCount = storage::listProjects(gProjList, storage::MAX_PROJ_LIST);
     if (gLoadCursor >= gProjCount) gLoadCursor = (gProjCount > 0) ? (gProjCount - 1) : 0;
@@ -383,13 +359,15 @@ void onNewBlankSong(void* rawCtx) {
     st.bpm = 120;
     st.swingPct = 50;
     for (uint8_t t = 0; t < NUM_MELODIC_TRACKS; ++t) {
-        resetTrackFilter(st.tracks[t]);
-        resetTrackAdsr(st.tracks[t]);
-        st.tracks[t].muted = false;
+        st.tracks[t].resetParams(PF_FILTER | PF_ADSR);
     }
-    st.tracks[DRUM_TRACK].muted = false;
+    for (TrackConfig& tr : st.tracks) {
+        tr.resetParams(PF_LFO | PF_FX);
+        tr.muted = false;
+    }
+    st.resetGlobals();
     snprintf(st.projectName, sizeof(st.projectName), "untitled");
-    pushFullStateToAudio(st, *ctx->audio);
+    actions::pushFullState(st, *ctx->audio);
     actions::showToast(st, "NEW BLANK SONG", 900);
 }
 
@@ -405,7 +383,7 @@ void onReloadDemo(void* rawCtx) {
     st.loopSinglePattern = false;
     initDefaultDawState(st);
     snprintf(st.projectName, sizeof(st.projectName), "timevortex");
-    pushFullStateToAudio(st, *ctx->audio);
+    actions::pushFullState(st, *ctx->audio);
     actions::showToast(st, "DEMO LOADED", 900);
 }
 

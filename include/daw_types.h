@@ -15,9 +15,12 @@
  * zero audio mutex contention and zero dropouts even during heavy SPI screen draws.
  */
 
+#include "params.h"
+
 #include <stdint.h>
 #include <stddef.h>
 #include <math.h>
+#include <string.h>
 
 namespace pond {
 
@@ -62,10 +65,12 @@ static const char* const TRACK_FULL_NAMES[NUM_TRACKS] = {
     "T1 LEAD", "T2 BASS", "T3 KEYS", "T4 808"
 };
 
-/** @brief Sub-pages inside `VIEW_SYNTH` (cycled with `v`, ready for future `SYNTH_PAGE_MOD`). */
+/** @brief Sub-pages inside `VIEW_SYNTH` (cycled with `v`). */
 enum SynthSubPage : uint8_t {
     SYNTH_PAGE_FILTER = 0,  ///< Patch browser + Filter Type / Cutoff / Resonance + Filter Curve
     SYNTH_PAGE_ADSR,        ///< Amp ADSR Envelope parameters + live ADSR Graph
+    SYNTH_PAGE_LFO,         ///< Tempo-synced LFO: rate, depth, shape, destination
+    SYNTH_PAGE_FX,          ///< Delay / reverb sends and shared effect settings
     SYNTH_PAGE_COUNT
 };
 
@@ -196,6 +201,19 @@ struct MelodicStep {
     uint8_t flags = 0;  // Combination of StepFlags (STEP_ACCENT | STEP_SLIDE)
 };
 
+static constexpr int MAX_MOTION_LANES = 4;      // Recorded knob movements per pattern
+static constexpr uint8_t MOTION_EMPTY = 0xFF;   // Step without a recorded value
+static constexpr float MOTION_SCALE = 254.0f;   // Stored 0..254 = parameter 0..1
+
+/** @brief One recorded knob movement: a value per step for one parameter of one track. */
+struct MotionLane {
+    uint8_t track = 0;
+    uint8_t param = P_NONE;         // `ParamId`, or P_NONE when the lane is free
+    uint8_t val[NUM_STEPS];         // MOTION_EMPTY = parameter stays at its knob value
+    MotionLane() { memset(val, MOTION_EMPTY, sizeof(val)); }
+    bool used() const { return param != P_NONE; }
+};
+
 /**
  * @brief Complete 16-step pattern across all 4 tracks.
  *
@@ -206,6 +224,7 @@ struct Pattern {
     MelodicStep melodic[NUM_MELODIC_TRACKS][NUM_STEPS];
     uint8_t drumMask[NUM_STEPS] = {0};    // Bit `l` set => drum lane `l` hits on this step
     uint8_t drumAccent[NUM_STEPS] = {0};  // Bit `l` set => drum lane `l` is accented
+    MotionLane motion[MAX_MOTION_LANES];  // Recorded knob movements
     bool enabled = false;                 // True = this pattern is enabled for playback (otherwise skipped)
 };
 
@@ -229,46 +248,44 @@ static const char* const FILTER_SHORT_NAMES[FLT_COUNT] = {
     "OFF", "LP12", "BPF", "HPF", "LP24", "NTCH", "PHSR"
 };
 
-/**
- * @brief Unified synth parameter IDs for live tweaking, automation (M3), and hardware knobs (M7).
- *
- * All continuous parameters use normalized `[0.0f, 1.0f]` ranges on the UI/command side;
- * discrete parameters (like `PARAM_FILTER_TYPE`) pass their enum index as a float.
- */
-enum SynthParam : uint8_t {
-    PARAM_CUTOFF = 0,     ///< Normalized 0.0..1.0 -> log-mapped 80..12000 Hz
-    PARAM_RESONANCE,      ///< Normalized 0.0..1.0 -> mapped to safe AMY Q 0.7..10.0
-    PARAM_FILTER_TYPE,    ///< FilterType enum index (0..FLT_COUNT-1)
-    PARAM_FILTER_RESET,   ///< Restores osc 0 factory filter snapshot without reloading patch
-    PARAM_ENV_ATTACK,     ///< Normalized 0.0..1.0 -> quadratic-mapped 0..2000 ms
-    PARAM_ENV_DECAY,      ///< Normalized 0.0..1.0 -> quadratic-mapped 10..4000 ms
-    PARAM_ENV_SUSTAIN,    ///< Normalized 0.0..1.0 -> linear sustain level 0.0..1.0
-    PARAM_ENV_RELEASE,    ///< Normalized 0.0..1.0 -> quadratic-mapped 10..4000 ms
-    PARAM_ADSR_RESET,     ///< Restores osc 0 factory amp envelope snapshot without reloading patch
-    PARAM_COUNT
-};
-
-/** @brief Per-track sound and mix configuration. */
+/** @brief Per-track sound and mix configuration. All knob values live in `p[]`, indexed by `ParamId`. */
 struct TrackConfig {
     EngineType engine = ENGINE_JUNO;
     uint8_t patchIdx = 0;               // 0..127 (Juno/DX7), 0..3 (Piano), 0 (Drums)
-    float volume = 0.85f;               // 0.0..1.0 track mix level (AMY `synth_level`)
     bool muted = false;                 // True silences both sequenced and live notes on this track
-    float cutoff = 0.65f;               // Normalized filter cutoff (0.0..1.0 -> 80..12000 Hz)
-    float resonance = 0.0f;             // Normalized filter resonance (0.0..1.0 -> Q 0.7..10.0)
-    FilterType filterType = FLT_LPF24;  // Filter topology when `filterOverride` is active
     bool filterOverride = false;        // False = untouched factory patch filter; true = user filter active
-    float envAttack = 0.08f;            // Normalized Attack (0.0..1.0 -> 0..2000 ms)
-    float envDecay = 0.35f;             // Normalized Decay (0.0..1.0 -> 10..4000 ms)
-    float envSustain = 0.70f;           // Normalized Sustain level (0.0..1.0)
-    float envRelease = 0.25f;           // Normalized Release (0.0..1.0 -> 10..4000 ms)
     bool adsrOverride = false;          // False = untouched factory patch ADSR; true = user ADSR active
+    float p[TRACK_PARAM_COUNT];
+
+    TrackConfig() { resetParams(0xFF); }
+    TrackConfig(EngineType e, uint8_t patch, float volume) : engine(e), patchIdx(patch) {
+        resetParams(0xFF);
+        p[P_VOLUME] = volume;
+        if (e == ENGINE_DRUMS) p[P_LFO_DEST] = static_cast<float>(LFO_DEST_FIRST_DRUM);
+    }
+
+    /** @brief Restores defaults for every parameter in the given `ParamFlags` groups. */
+    void resetParams(uint8_t groups) {
+        for (uint8_t id = 0; id < TRACK_PARAM_COUNT; ++id) {
+            if (paramDef(id).flags & groups) p[id] = paramDef(id).def;
+        }
+        if (groups & PF_FILTER) filterOverride = false;
+        if (groups & PF_ADSR) adsrOverride = false;
+        if ((groups & PF_LFO) && engine == ENGINE_DRUMS) p[P_LFO_DEST] = static_cast<float>(LFO_DEST_FIRST_DRUM);
+    }
 };
 
 /** @brief Converts normalized cutoff knob `[0.0, 1.0]` to logarithmic Hz (`80 .. 12000 Hz`). */
 inline float cutoffNormToHz(float norm) {
     float c = (norm < 0.0f) ? 0.0f : (norm > 1.0f ? 1.0f : norm);
     return 80.0f * powf(150.0f, c);
+}
+
+/** @brief Inverse of `cutoffNormToHz()`, clamped to the knob range. */
+inline float cutoffHzToNorm(float hz) {
+    if (!(hz > 80.0f)) return 0.0f;
+    const float n = logf(hz / 80.0f) / logf(150.0f);
+    return (n > 1.0f) ? 1.0f : n;
 }
 
 /** @brief Converts normalized resonance knob `[0.0, 1.0]` to safe AMY Q (`0.7 .. 10.0`). */
@@ -290,23 +307,6 @@ inline uint32_t envTimeNormToMs(float norm) {
     return static_cast<uint32_t>(10.0f + 3990.0f * n * n + 0.5f);
 }
 
-/** @brief Resets a track's UI/DSP filter knob cache to clean factory-patch defaults. */
-inline void resetTrackFilter(TrackConfig& tr) {
-    tr.cutoff = 0.65f;
-    tr.resonance = 0.0f;
-    tr.filterType = FLT_LPF24;
-    tr.filterOverride = false;
-}
-
-/** @brief Resets a track's UI/DSP ADSR knob cache to clean factory-patch defaults. */
-inline void resetTrackAdsr(TrackConfig& tr) {
-    tr.envAttack = 0.08f;
-    tr.envDecay = 0.35f;
-    tr.envSustain = 0.70f;
-    tr.envRelease = 0.25f;
-    tr.adsrOverride = false;
-}
-
 /** @brief Cross-core command opcodes sent from Core 1 (UI) to Core 0 (Audio). */
 enum AudioCmdType : uint8_t {
     CMD_NOTE_ON = 0,
@@ -314,9 +314,6 @@ enum AudioCmdType : uint8_t {
     CMD_PREVIEW_NOTE,
     CMD_ALL_NOTES_OFF,
     CMD_SET_TRACK_PATCH,
-    // CMD_SET_MELODIC_STEP, // related to the pattern but we now edit the shared pattern directly
-    // CMD_SET_DRUM_STEP,
-    // CMD_CLEAR_TRACK,
     CMD_SKIP_STEP_ONCE, // we need to skip the next step for live recording
     CMD_SET_VOLUME,
     CMD_SET_BPM,
@@ -324,8 +321,8 @@ enum AudioCmdType : uint8_t {
     CMD_TRANSPORT_SET,
     CMD_TRANSPORT_STOP,
     CMD_SET_TRACK_MUTE,
-    CMD_SET_TRACK_VOL,
-    CMD_SET_SYNTH_PARAM,
+    CMD_SET_PARAM,    // paramA = track (ignored for globals), paramB = ParamId, value
+    CMD_RESET_PARAMS, // paramA = track, paramB = PF_FILTER / PF_ADSR group back to factory patch
 };
 /**
  * @brief Fixed-size, trivially-copyable message passed over FreeRTOS `xQueueSend`.
@@ -413,6 +410,23 @@ struct DawState {
     uint8_t lastEntryNote = 60;         // Last note entered in SEQ (reused by Enter toggle)
 
     TrackConfig tracks[NUM_TRACKS];
+    float globals[GLOBAL_PARAM_COUNT];   // Shared FX settings, indexed by `ParamId - P_GLOBAL_FIRST`
+
+    // Knobs being motion-recorded: the last value keeps being written for one full loop
+    struct MotionLatch { uint8_t track = 0; uint8_t param = P_NONE; uint8_t stepsLeft = 0; };
+    MotionLatch motionLatch[MAX_MOTION_LANES];
+    uint8_t motionPattern = 0;
+    uint8_t motionStep = 0;
+
+    DawState() { resetGlobals(); }
+    void resetGlobals() {
+        for (int i = 0; i < GLOBAL_PARAM_COUNT; ++i) {
+            globals[i] = paramDef(static_cast<uint8_t>(P_GLOBAL_FIRST + i)).def;
+        }
+    }
+    float param(uint8_t track, uint8_t id) const {
+        return isGlobalParam(id) ? globals[id - P_GLOBAL_FIRST] : tracks[track].p[id];
+    }
     // Core 1 always edits `editBank`, then `commitPatternIfDirty()` copies it into the next
     // slot of the 3-slot rotating `patterns[]` ring and atomically swaps Core 0's pointer.
     static constexpr uint8_t AUDIO_BANK_SLOTS = 3;
@@ -444,13 +458,14 @@ struct DawState {
  *
  */
 inline void initDefaultDawState(DawState& s) {
+    s.resetGlobals();
     s.bpm = 128;
     s.swingPct = 64; // Galloping Radiophonic triplet pulse
 
-    s.tracks[0] = {ENGINE_JUNO,  32, 0.82f, false}; // T1 LEAD: Juno Lead I (sci-fi vibrato lead)
-    s.tracks[1] = {ENGINE_JUNO,  31, 0.86f, false}; // T2 BASS: Juno Synth Bass I (galloping E-minor)
-    s.tracks[2] = {ENGINE_JUNO,  16, 0.66f, false}; // T3 KEYS: Juno Clock Chimes (time-vortex shimmer)
-    s.tracks[3] = {ENGINE_DRUMS, 0,  0.88f, false}; // T4 808:  TR-808 Drum Kit
+    s.tracks[0] = TrackConfig(ENGINE_JUNO, 32, 0.82f); // T1 LEAD: Juno Lead I (sci-fi vibrato lead)
+    s.tracks[1] = TrackConfig(ENGINE_JUNO, 31, 0.86f); // T2 BASS: Juno Synth Bass I (galloping E-minor)
+    s.tracks[2] = TrackConfig(ENGINE_JUNO, 16, 0.66f); // T3 KEYS: Juno Clock Chimes (time-vortex shimmer)
+    s.tracks[3] = TrackConfig(ENGINE_DRUMS, 0, 0.88f); // T4 808:  TR-808 Drum Kit
 
     // Start all 8 slots from a clean slate
     for (uint8_t p = 0; p < NUM_PATTERNS; ++p) {

@@ -21,24 +21,8 @@ void mixOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
         state.mixTrack = (state.mixTrack + 1) % NUM_TRACKS;
         state.dirty = true;
     }
-    if (in.navUp) {
-        float& v = state.tracks[state.mixTrack].volume;
-        v = (v + 0.05f > 1.0f) ? 1.0f : (v + 0.05f);
-        audio.setTrackVolume(state.mixTrack, v);
-        char msg[24];
-        snprintf(msg, sizeof(msg), "T%u VOL %d%%", state.mixTrack + 1,
-                 static_cast<int>(v * 100.0f + 0.5f));
-        actions::showToast(state, msg);
-    }
-    if (in.navDown) {
-        float& v = state.tracks[state.mixTrack].volume;
-        v = (v - 0.05f < 0.0f) ? 0.0f : (v - 0.05f);
-        audio.setTrackVolume(state.mixTrack, v);
-        char msg[24];
-        snprintf(msg, sizeof(msg), "T%u VOL %d%%", state.mixTrack + 1,
-                 static_cast<int>(v * 100.0f + 0.5f));
-        actions::showToast(state, msg);
-    }
+    if (in.navUp) actions::nudgeParam(state, audio, state.mixTrack, P_VOLUME, +1, false);
+    if (in.navDown) actions::nudgeParam(state, audio, state.mixTrack, P_VOLUME, -1, false);
 
     if (!in.noMod) return;
 
@@ -101,7 +85,7 @@ void mixOnDraw(PondCanvas& canvas, const UiPalette& pal,
         // Tall OP-1 vertical fader + slim live activity meter beside it
         int fy = 38, fh = 64;
         ui::drawVerticalFader(canvas, pal, sx + 17, fy, 11, fh,
-                              state.tracks[t].volume, muted ? pal.border : col);
+                              state.tracks[t].p[P_VOLUME], muted ? pal.border : col);
         ui::drawVerticalFader(canvas, pal, sx + 36, fy, 5, fh,
                               static_cast<float>(tel.trackPulse[t]) / 255.0f, pal.mint);
 
@@ -112,7 +96,7 @@ void mixOnDraw(PondCanvas& canvas, const UiPalette& pal,
             canvas.setTextColor(pal.coral);
         } else {
             snprintf(mLbl, sizeof(mLbl), "%d%%",
-                     static_cast<int>(state.tracks[t].volume * 100.0f + 0.5f));
+                     static_cast<int>(state.tracks[t].p[P_VOLUME] * 100.0f + 0.5f));
             canvas.setTextColor(sel ? pal.text : pal.muted);
         }
         canvas.drawString(mLbl, sx + colW / 2, 108);

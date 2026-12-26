@@ -23,6 +23,7 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
     platform::RawInputState raw;
     platform::pollInput(raw);
     actions::syncPlayingPattern(state, audio);
+    actions::tickMotionRec(state, audio);
 
     // Hardware G0 button (top-left of Cardputer) toggles Play / Stop explicitly from telemetry
     if (raw.transportBtnPressed) {

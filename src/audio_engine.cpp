@@ -42,6 +42,16 @@ extern "C" {
 
 namespace pond {
 
+#ifndef AMY_USE_FIXEDPOINT
+#error "FxBus expects AMY's 8.23 fixed-point sample buffers"
+#endif
+
+static AudioEngine* sEngine = nullptr; // AMY's bus hook has no user pointer
+
+static constexpr uint32_t paramBit(uint8_t id) { return 1UL << id; }
+static constexpr uint32_t FILTER_KNOBS = paramBit(P_CUTOFF) | paramBit(P_RESONANCE);
+static_assert(TRACK_PARAM_COUNT <= 32, "_modMask holds one bit per track parameter");
+
 /**
  * @brief Note on AMY (1.2.224) portamento safety:
  *   AMY's `reset_modosc()` does not initialize `mod_synthinfo::last_logfreq`. On multi-voice
@@ -119,7 +129,9 @@ bool AudioEngine::begin(const DawState& initialState) {
     // Snapshot initial UI state into the audio engine's private working copy
     for (int t = 0; t < NUM_TRACKS; ++t) {
         _tracks[t] = initialState.tracks[t];
+        syncEffective(static_cast<uint8_t>(t));
     }
+    memcpy(_globals, initialState.globals, sizeof(_globals));
     _patternBankPtr.store(&initialState.patterns[initialState.patternIdx], std::memory_order_release);
     _queuedPattern.store(initialState.queuedPattern, std::memory_order_release);
     _loopSingle.store(initialState.loopSinglePattern, std::memory_order_release);
@@ -349,36 +361,6 @@ void AudioEngine::releaseReroutedTracks() {
     _appliedMidiMap = map;
 }
 
-// void AudioEngine::setMelodicStep(uint8_t track, uint8_t step, const MelodicStep& st, bool skipOnce) {
-//     AudioCmd c = {};
-//     c.type = CMD_SET_MELODIC_STEP;
-//     // Bit 7 of paramA carries the 1-shot Live REC flam-suppression flag
-//     c.paramA = static_cast<uint8_t>((track & 0x7F) | (skipOnce ? 0x80 : 0x00));
-//     // Bit-pack [high byte = step (0..15) | low byte = MIDI note (0 = rest)]
-//     c.paramB = (static_cast<uint16_t>(step) << 8) | st.note;
-//     c.note = st.gate;   // Reuses `note` byte to carry gate length (1..4)
-//     c.synth = st.flags; // Reuses `synth` byte to carry StepFlags (STEP_ACCENT / STEP_SLIDE)
-//     sendCmd(c);
-// }
-
-// void AudioEngine::setDrumStep(uint8_t step, uint8_t hitMask, uint8_t accentMask, uint8_t skipLaneMask) {
-//     AudioCmd c = {};
-//     c.type = CMD_SET_DRUM_STEP;
-//     c.paramA = step;
-//     c.note = skipLaneMask; // 1-shot Live REC flam-suppression lane mask
-//     // Bit-pack [high byte = 8-lane accent bitmask | low byte = 8-lane hit bitmask]
-//     c.paramB = (static_cast<uint16_t>(accentMask) << 8) | hitMask;
-//     sendCmd(c);
-// }
-
-// void AudioEngine::clearTrack(uint8_t track, uint8_t drumLane) {
-//     AudioCmd c = {};
-//     c.type = CMD_CLEAR_TRACK;
-//     c.paramA = track;
-//     c.paramB = drumLane;
-//     sendCmd(c);
-// }
-
 void AudioEngine::setMasterVolume(float vol) {
     AudioCmd c = {};
     c.type = CMD_SET_VOLUME;
@@ -421,21 +403,27 @@ void AudioEngine::setTrackMute(uint8_t track, bool muted) {
     sendCmd(c);
 }
 
-void AudioEngine::setTrackVolume(uint8_t track, float vol) {
+void AudioEngine::setParam(uint8_t track, ParamId id, float value) {
     AudioCmd c = {};
-    c.type = CMD_SET_TRACK_VOL;
+    c.type = CMD_SET_PARAM;
     c.paramA = track;
-    c.value = vol;
+    c.paramB = static_cast<uint16_t>(id);
+    c.value = value;
     sendCmd(c);
 }
 
-void AudioEngine::setSynthParam(uint8_t track, SynthParam param, float value) {
+void AudioEngine::resetParams(uint8_t track, uint8_t group) {
     AudioCmd c = {};
-    c.type = CMD_SET_SYNTH_PARAM;
+    c.type = CMD_RESET_PARAMS;
     c.paramA = track;
-    c.paramB = static_cast<uint16_t>(param);
-    c.value = value;
+    c.paramB = group;
     sendCmd(c);
+}
+
+bool AudioEngine::prepareFx(bool delay, bool reverb) {
+    const bool delayOk = !delay || _fx.prepareDelay();
+    const bool reverbOk = !reverb || _fx.prepareReverb();
+    return delayOk && reverbOk;
 }
 
 // =============================================================================
@@ -487,7 +475,7 @@ void AudioEngine::applyTrackLevel(uint8_t track) {
     if (track >= NUM_TRACKS) return;
     amy_event e = amy_default_event();
     e.synth = synthChannelForTrack(track);
-    e.synth_level = _tracks[track].volume;
+    e.synth_level = _eff[track][P_VOLUME];
     amy_add_event(&e);
 }
 
@@ -498,8 +486,20 @@ void AudioEngine::applyMasterVolume() {
     //   0.75 -> 0.91 (full punchy mix)
     //   1.00 -> 1.40 (loud max output, gently engages AMY soft-clipper on big peaks)
     float v = _masterVol < 0.0f ? 0.0f : (_masterVol > 1.0f ? 1.0f : _masterVol);
+    for (uint8_t bus = 0; bus < NUM_TRACKS; ++bus) {
+        amy_event e = amy_default_event();
+        e.bus = bus;
+        e.volume = v * sqrtf(v) * 1.4f;
+        amy_add_event(&e);
+    }
+}
+
+void AudioEngine::setBusEq(uint8_t bus, float lowDb, float midDb, float highDb) {
     amy_event e = amy_default_event();
-    e.volume = v * sqrtf(v) * 1.4f;
+    e.bus = bus;
+    e.eq_l = lowDb;
+    e.eq_m = midDb;
+    e.eq_h = highDb;
     amy_add_event(&e);
 }
 
@@ -519,10 +519,14 @@ void AudioEngine::configureSynthTrack(uint8_t track, EngineType engine, uint8_t 
     if (track >= NUM_MELODIC_TRACKS) return;
     _tracks[track].engine = engine;
     _tracks[track].patchIdx = patchIdx;
-    resetTrackFilter(_tracks[track]);
-    resetTrackAdsr(_tracks[track]);
+    _tracks[track].resetParams(PF_FILTER | PF_ADSR);
     _factoryFilter[track].valid = false;
     _factoryAdsr[track].valid = false;
+    // Forget filter/envelope modulation so `tickModulation()` re-applies it to the new patch
+    for (uint8_t id = 0; id < TRACK_PARAM_COUNT; ++id) {
+        if (paramDef(id).flags & (PF_FILTER | PF_ADSR)) _modMask[track] &= ~paramBit(id);
+    }
+    syncEffective(track);
     _pendingFilterSnapshot[track] = true;
     _monoLastNote[track] = -1;
     _seqSlideFromPrev[track] = false;
@@ -545,10 +549,14 @@ void AudioEngine::configureSynthTrack(uint8_t track, EngineType engine, uint8_t 
 
     uint8_t voices = voicesForTrack(track);
 
+    // Juno patches bring their own bus EQ, the others don't: start flat so nothing lingers
+    setBusEq(track, 0.0f, 0.0f, 0.0f);
+
     amy_event e = amy_default_event();
     e.synth = synthCh;
+    e.bus = track; // One AMY bus per track, for the FX sends
     e.synth_flags = SYNTH_FLAGS_NO_NOTE_WARNINGS;
-    e.synth_level = _tracks[track].volume;
+    e.synth_level = _eff[track][P_VOLUME];
     switch (engine) {
         case ENGINE_JUNO:
             e.num_voices = voices;
@@ -593,13 +601,13 @@ void AudioEngine::configureSynthTrack(uint8_t track, EngineType engine, uint8_t 
  * Memory & CPU tuning for ESP32-S3FN8 (320 KB internal DRAM, no PSRAM):
  *   - `cfg.audio = AMY_AUDIO_IS_NONE`: we pull PCM blocks manually via `amy_update()` and feed
  *     them to `M5Cardputer.Speaker`, so AMY does not spawn its own I2S driver or extra tasks.
- *   - `reverb = 0`, `chorus = 0`, `echo = 0`: stereo reverb alone consumes ~110 KB of DRAM,
- *     which would OOM the ESP32-S3 alongside the LCD sprite and FreeRTOS stacks.
+ *   - `reverb = 0`, `chorus = 0`, `echo = 0`: AMY's stereo reverb takes ~110 KB and its echo
+ *     ~260 KB, so `FxBus` provides small mono versions through the bus postprocess hook instead.
  *   - `multicore = 1`, `multithread = 0`: `amy_update()` (called from this Core 1 task) wakes AMY's
  *     helper render task on Core 0, renders the upper half of the oscs here, and waits for the helper's
  *     lower half. AMY alternates new voices between the halves. No extra locking is needed: every
  *     `amy_add_event()` happens in this task outside `amy_update()`, while the helper is idle.
- *   - `max_buses = 2`, `max_oscs = 224`: fits every engine combination on all 4 tracks.
+ *   - One bus per track (needed for the FX sends), `max_oscs = 224`: fits every engine combination on all 4 tracks.
  */
 void AudioEngine::initAmy() {
     _telemetry.bootStage = 1;
@@ -625,7 +633,9 @@ void AudioEngine::initAmy() {
     // Worst case is 38 drums + 4 partial-grand voices * 25 = 138. AMY needs each voice's
     // oscs to be consecutive, so patch changes fragment the table: smaller caps drop grand voices.
     // Oscs are allocated on use; an unused slot only costs ~10 bytes.
-    cfg.max_buses = 2;
+    cfg.max_buses = NUM_TRACKS;
+    sEngine = this;
+    cfg.amy_external_bus_postprocess_hook = &AudioEngine::busHook;
     cfg.max_oscs = 224;
     cfg.max_voices = 16;
     cfg.max_synths = 16;
@@ -650,8 +660,10 @@ void AudioEngine::initAmy() {
         // (wall of noise -> render overload -> AMY failsafe resets every synth -> silence).
         e.synth_flags = SYNTH_FLAGS_NOTES_VIA_MIDI | SYNTH_FLAGS_IGNORE_NOTE_OFFS |
                         SYNTH_FLAGS_NO_NOTE_WARNINGS;
-        e.synth_level = _tracks[DRUM_TRACK].volume;
+        e.bus = DRUM_TRACK;
+        e.synth_level = _eff[DRUM_TRACK][P_VOLUME];
         amy_add_event(&e);
+        setBusEq(DRUM_TRACK, 7.0f, -3.0f, -3.0f); // Punchy low end
     }
 
     // Tracks 0..2 (Synths 1..3): Load initial engines & patches from DawState
@@ -898,6 +910,7 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
                 _previewNote[t] = -1;
                 _previewRemain[t] = 0;
             }
+            _fx.clear();
             if (_midiOutFlags.load(std::memory_order_relaxed) & (MIDI_FLAG_OUT_SEQ | MIDI_FLAG_OUT_LIVE)) {
                 for (uint8_t t = 0; t < NUM_TRACKS; ++t) {
                     if (midiRouteForTrack(t) != ROUTE_INT) {
@@ -915,60 +928,6 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
             configureSynthTrack(tr, eng, patch);
             break;
         }
-        // case CMD_SET_MELODIC_STEP: {
-        //     uint8_t tr = static_cast<uint8_t>(cmd.paramA & 0x7F);
-        //     bool skipOnce = (cmd.paramA & 0x80) != 0;
-        //     uint8_t step = static_cast<uint8_t>((cmd.paramB >> 8) & 0xFF);
-        //     uint8_t note = static_cast<uint8_t>(cmd.paramB & 0xFF);
-        //     if (tr < NUM_MELODIC_TRACKS && step < NUM_STEPS) {
-        //         _pattern.melodic[tr][step].note = note;
-        //         _pattern.melodic[tr][step].gate = cmd.note;
-        //         _pattern.melodic[tr][step].flags = cmd.synth;
-        //         if (skipOnce) {
-        //             _recSkipMelodic[tr] |= static_cast<uint16_t>(1U << step);
-        //         }
-        //     }
-        //     break;
-        // }
-        // case CMD_SET_DRUM_STEP: {
-        //     uint8_t step = cmd.paramA;
-        //     if (step < NUM_STEPS) {
-        //         _pattern.drumMask[step] = static_cast<uint8_t>(cmd.paramB & 0xFF);
-        //         _pattern.drumAccent[step] = static_cast<uint8_t>((cmd.paramB >> 8) & 0xFF);
-        //         if (cmd.note != 0) {
-        //             _recSkipDrum[step] |= cmd.note;
-        //         }
-        //     }
-        //     break;
-        // }
-        // case CMD_CLEAR_TRACK: {
-        //     uint8_t tr = cmd.paramA;
-        //     if (tr < NUM_MELODIC_TRACKS) {
-        //         releaseSeqNote(tr);
-        //         _recSkipMelodic[tr] = 0;
-        //         for (int s = 0; s < NUM_STEPS; ++s) {
-        //             _pattern.melodic[tr][s] = {0, 2, STEP_NONE};
-        //         }
-        //     } else if (tr == DRUM_TRACK) {
-        //         if (cmd.paramB < NUM_DRUM_LANES) {
-        //             // Clear only one drum lane across all 16 steps using bitwise AND-NOT
-        //             uint8_t bit = static_cast<uint8_t>(1U << cmd.paramB);
-        //             for (int s = 0; s < NUM_STEPS; ++s) {
-        //                 _pattern.drumMask[s] &= ~bit;
-        //                 _pattern.drumAccent[s] &= ~bit;
-        //                 _recSkipDrum[s] &= ~bit;
-        //             }
-        //         } else {
-        //             // `drumLane == 0xFF`: wipe all 8 drum lanes on every step
-        //             for (int s = 0; s < NUM_STEPS; ++s) {
-        //                 _pattern.drumMask[s] = 0;
-        //                 _pattern.drumAccent[s] = 0;
-        //                 _recSkipDrum[s] = 0;
-        //             }
-        //         }
-        //     }
-        //     break;
-        // }
         case CMD_SKIP_STEP_ONCE: {
             uint8_t tr = cmd.paramA;
             uint8_t step = static_cast<uint8_t>(cmd.paramB);
@@ -1013,6 +972,7 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
                 for (uint8_t t = 0; t < NUM_MELODIC_TRACKS; ++t) {
                     _seqSlideFromPrev[t] = false;
                 }
+                for (float& phase : _lfoPhase) phase = 0.0f; // LFOs start on the downbeat
                 if (_midiOutFlags.load(std::memory_order_relaxed) & MIDI_FLAG_CLOCK_OUT) {
                     pushMidiOut(1, 0xFA); // MIDI Start
                     pushMidiOut(1, 0xF8); // Downbeat clock tick 0
@@ -1060,77 +1020,154 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
             }
             break;
         }
-        case CMD_SET_TRACK_VOL: {
-            if (cmd.paramA < NUM_TRACKS) {
-                float v = cmd.value < 0.0f ? 0.0f : (cmd.value > 1.0f ? 1.0f : cmd.value);
-                _tracks[cmd.paramA].volume = v;
-                applyTrackLevel(cmd.paramA);
-            }
+        case CMD_SET_PARAM:
+            setParamValue(cmd.paramA, static_cast<uint8_t>(cmd.paramB), cmd.value);
+            break;
+        case CMD_RESET_PARAMS: {
+            const uint8_t t = cmd.paramA;
+            const uint8_t group = static_cast<uint8_t>(cmd.paramB & (PF_FILTER | PF_ADSR));
+            if (t >= NUM_MELODIC_TRACKS) break;
+            _tracks[t].resetParams(group);
+            syncEffective(t);
+            applyParamGroups(t, group);
             break;
         }
-        case CMD_SET_SYNTH_PARAM: {
-            if (cmd.paramA >= NUM_MELODIC_TRACKS) break;
-            if (_pendingFilterSnapshot[cmd.paramA]) {
-                // Flush pending patch-load deltas so factory filter/ADSR are captured BEFORE
-                // any saved project or immediate user overrides touch osc 0.
-                amy_execute_deltas();
-                snapshotFactoryFilter(cmd.paramA);
-            }
-            TrackConfig& tr = _tracks[cmd.paramA];
-            float clamped = cmd.value < 0.0f ? 0.0f : (cmd.value > 1.0f ? 1.0f : cmd.value);
-            switch (static_cast<SynthParam>(cmd.paramB)) {
-                case PARAM_CUTOFF:
-                    tr.cutoff = clamped;
-                    tr.filterOverride = true;
-                    applyTrackFilter(cmd.paramA);
-                    break;
-                case PARAM_RESONANCE:
-                    tr.resonance = clamped;
-                    tr.filterOverride = true;
-                    applyTrackFilter(cmd.paramA);
-                    break;
-                case PARAM_FILTER_TYPE: {
-                    uint8_t ft = static_cast<uint8_t>(cmd.value + 0.5f);
-                    if (ft < FLT_COUNT) {
-                        tr.filterType = static_cast<FilterType>(ft);
-                        tr.filterOverride = true;
-                        applyTrackFilter(cmd.paramA);
-                    }
-                    break;
-                }
-                case PARAM_FILTER_RESET:
-                    resetTrackFilter(tr);
-                    restoreFactoryFilter(cmd.paramA);
-                    break;
-                case PARAM_ENV_ATTACK:
-                    tr.envAttack = clamped;
-                    tr.adsrOverride = true;
-                    applyTrackAdsr(cmd.paramA);
-                    break;
-                case PARAM_ENV_DECAY:
-                    tr.envDecay = clamped;
-                    tr.adsrOverride = true;
-                    applyTrackAdsr(cmd.paramA);
-                    break;
-                case PARAM_ENV_SUSTAIN:
-                    tr.envSustain = clamped;
-                    tr.adsrOverride = true;
-                    applyTrackAdsr(cmd.paramA);
-                    break;
-                case PARAM_ENV_RELEASE:
-                    tr.envRelease = clamped;
-                    tr.adsrOverride = true;
-                    applyTrackAdsr(cmd.paramA);
-                    break;
-                case PARAM_ADSR_RESET:
-                    resetTrackAdsr(tr);
-                    restoreFactoryAdsr(cmd.paramA);
-                    break;
-                default:
-                    break;
-            }
-            break;
+    }
+}
+
+void AudioEngine::setParamValue(uint8_t track, uint8_t id, float value) {
+    if (isGlobalParam(id)) {
+        _globals[id - P_GLOBAL_FIRST] = clampParam(id, value);
+        return;
+    }
+    if (!isTrackParam(id) || track >= NUM_TRACKS) return;
+    const uint8_t flags = paramDef(id).flags;
+    if ((flags & PF_MELODIC) && track >= NUM_MELODIC_TRACKS) return;
+
+    if ((flags & (PF_FILTER | PF_ADSR)) && _pendingFilterSnapshot[track]) {
+        // Capture the factory filter/ADSR BEFORE a saved project or quick tweak touches osc 0
+        amy_execute_deltas();
+        snapshotFactoryFilter(track);
+    }
+    TrackConfig& tr = _tracks[track];
+    tr.p[id] = clampParam(id, value);
+    if (flags & PF_FILTER) tr.filterOverride = true;
+    if (flags & PF_ADSR) tr.adsrOverride = true;
+    syncEffective(track);
+    if (!(_modMask[track] & paramBit(id))) applyParamGroups(track, flags);
+}
+
+float AudioEngine::baseValue(uint8_t track, uint8_t id) const {
+    const TrackConfig& tr = _tracks[track];
+    if (track < NUM_MELODIC_TRACKS && !tr.filterOverride && _factoryFilter[track].valid &&
+        _factoryFilter[track].filterType != FILTER_NONE) {
+        const FactoryFilter& ff = _factoryFilter[track];
+        if (id == P_CUTOFF && ff.hasFreq) return cutoffHzToNorm(ff.freqHz);
+        if (id == P_RESONANCE) return clampParam(id, (ff.resonance - 0.7f) / 9.3f);
+    }
+    return tr.p[id];
+}
+
+void AudioEngine::syncEffective(uint8_t track) {
+    for (uint8_t id = 0; id < TRACK_PARAM_COUNT; ++id) {
+        if (!(_modMask[track] & paramBit(id))) _eff[track][id] = baseValue(track, id);
+    }
+}
+
+void AudioEngine::applyParamGroups(uint8_t track, uint8_t groups) {
+    if (groups & PF_LEVEL) applyTrackLevel(track);
+    if (track >= NUM_MELODIC_TRACKS) return;
+    if (groups & PF_FILTER) {
+        if (_tracks[track].filterOverride || (_modMask[track] & FILTER_KNOBS)) applyTrackFilter(track);
+        else restoreFactoryFilter(track);
+    }
+    if (groups & PF_ADSR) {
+        bool modulated = false;
+        for (uint8_t id = P_ENV_ATTACK; id <= P_ENV_RELEASE; ++id) modulated |= (_modMask[track] & paramBit(id)) != 0;
+        if (_tracks[track].adsrOverride || modulated) applyTrackAdsr(track);
+        else restoreFactoryAdsr(track);
+    }
+}
+
+bool AudioEngine::motionValue(const MotionLane& lane, float& out) const {
+    const uint8_t cur = lane.val[_currentStep];
+    if (cur == MOTION_EMPTY) return false;
+    out = static_cast<float>(cur);
+    const uint8_t next = lane.val[(_currentStep + 1) % NUM_STEPS];
+    if (next != MOTION_EMPTY && _currentStep + 1 < NUM_STEPS) {
+        const float frac = static_cast<float>(_sampleAccum / stepDurationSamples(_currentStep));
+        out += (static_cast<float>(next) - out) * (frac > 1.0f ? 1.0f : frac);
+    }
+    out /= MOTION_SCALE;
+    return true;
+}
+
+void AudioEngine::tickModulation() {
+    for (uint8_t t = 0; t < NUM_TRACKS; ++t) {
+        const float beats = LFO_RATE_BEATS[static_cast<int>(_tracks[t].p[P_LFO_RATE])];
+        _lfoPhase[t] += static_cast<float>(AMY_BLOCK_SIZE) * static_cast<float>(_bpm) /
+                        (60.0f * static_cast<float>(AMY_SAMPLE_RATE) * beats);
+        if (_lfoPhase[t] >= 1.0f) {
+            _lfoPhase[t] -= floorf(_lfoPhase[t]);
+            _randomState = _randomState * 1664525U + 1013904223U;
+            _lfoRandom[t] = static_cast<float>(_randomState >> 16) / 32767.5f - 1.0f;
         }
+    }
+
+    const uint8_t t = _modTrack;
+    _modTrack = static_cast<uint8_t>((_modTrack + 1) % NUM_TRACKS);
+    if (t < NUM_MELODIC_TRACKS && _pendingFilterSnapshot[t]) return; // Patch still settling
+
+    float target[TRACK_PARAM_COUNT];
+    uint32_t mask = 0;
+    const PatternBank* bank = _patternBankPtr.load(std::memory_order_acquire);
+    if (_playing && bank) {
+        for (const MotionLane& lane : bank->slots[_currentPlayPattern].motion) {
+            if (lane.track != t || !isTrackParam(lane.param)) continue;
+            if (motionValue(lane, target[lane.param])) mask |= paramBit(lane.param);
+        }
+    }
+    const float depth = _tracks[t].p[P_LFO_DEPTH];
+    if (depth > 0.0f) {
+        const uint8_t id = LFO_DEST_PARAM[static_cast<int>(_tracks[t].p[P_LFO_DEST])];
+        if (t < NUM_MELODIC_TRACKS || !(paramDef(id).flags & PF_MELODIC)) {
+            const float base = (mask & paramBit(id)) ? target[id] : baseValue(t, id);
+            const float wave = lfoWave(static_cast<uint8_t>(_tracks[t].p[P_LFO_SHAPE]), _lfoPhase[t], _lfoRandom[t]);
+            target[id] = clampParam(id, base + wave * depth * 0.5f);
+            mask |= paramBit(id);
+        }
+    }
+
+    const uint32_t changed = mask ^ _modMask[t]; // Parameters that just became, or stopped being, modulated
+    if (!mask && !changed) return;
+    _modMask[t] = mask;
+    uint8_t groups = 0;
+    for (uint8_t id = 0; id < TRACK_PARAM_COUNT; ++id) {
+        const uint32_t bit = paramBit(id);
+        if (mask & bit) {
+            if ((changed & bit) || fabsf(target[id] - _eff[t][id]) > 0.0015f) {
+                _eff[t][id] = target[id];
+                groups |= paramDef(id).flags;
+            }
+        } else if (changed & bit) {
+            _eff[t][id] = baseValue(t, id);
+            groups |= paramDef(id).flags;
+        }
+    }
+    applyParamGroups(t, groups);
+}
+
+void AudioEngine::busHook(uint16_t bus, int32_t* buf, uint16_t len) {
+    AudioEngine* self = sEngine;
+    if (!self || bus >= NUM_TRACKS) return;
+    if (bus == 0) self->_fx.beginBlock();
+    self->_fx.addSend(static_cast<uint8_t>(bus), buf, len, self->_eff[bus][P_DELAY_SEND], self->_eff[bus][P_REVERB_SEND]);
+    if (bus == NUM_TRACKS - 1) {
+        const float beats = DELAY_TIME_BEATS[static_cast<int>(self->_globals[P_DELAY_TIME - P_GLOBAL_FIRST])];
+        self->_fx.setDelay(beats * 60.0f * static_cast<float>(AMY_SAMPLE_RATE) / static_cast<float>(self->_bpm),
+                           self->_globals[P_DELAY_FEEDBACK - P_GLOBAL_FIRST]);
+        self->_fx.setReverb(self->_globals[P_REVERB_SIZE - P_GLOBAL_FIRST]);
+        self->_fx.render(buf, len);
     }
 }
 
@@ -1418,6 +1455,7 @@ void AudioEngine::snapshotFactoryFilter(uint8_t track) {
     fa.valid = true;
 
     _pendingFilterSnapshot[track] = false;
+    syncEffective(track);
 }
 
 void AudioEngine::restoreFactoryFilter(uint8_t track) {
@@ -1469,10 +1507,10 @@ void AudioEngine::applyTrackAdsr(uint8_t track) {
     if (track >= NUM_MELODIC_TRACKS) return;
     const TrackConfig& tr = _tracks[track];
 
-    const uint32_t atkMs = envAttackNormToMs(tr.envAttack);
-    const uint32_t decMs = envTimeNormToMs(tr.envDecay);
-    const float susLvl   = tr.envSustain;
-    const uint32_t relMs = envTimeNormToMs(tr.envRelease);
+    const uint32_t atkMs = envAttackNormToMs(_eff[track][P_ENV_ATTACK]);
+    const uint32_t decMs = envTimeNormToMs(_eff[track][P_ENV_DECAY]);
+    const float susLvl   = _eff[track][P_ENV_SUSTAIN];
+    const uint32_t relMs = envTimeNormToMs(_eff[track][P_ENV_RELEASE]);
 
     // Fallback check covers DX7 patches (including Piano presets 0 & 1) if edited before snapshot completes.
     const bool isDx7Fallback = (tr.engine == ENGINE_DX7) ||
@@ -1516,7 +1554,7 @@ void AudioEngine::applyTrackAdsr(uint8_t track) {
 
 
 /**
- * @brief Pushes a melodic track's live filter settings (`filterType`, `cutoff`, `resonance`)
+ * @brief Pushes a melodic track's live filter settings
  *        to AMY oscillator offset `0` across all voices of that synth channel.
  *
  * Why `e.osc = 0`?
@@ -1527,13 +1565,16 @@ void AudioEngine::applyTrackAdsr(uint8_t track) {
 void AudioEngine::applyTrackFilter(uint8_t track) {
     if (track >= NUM_MELODIC_TRACKS) return;
     const TrackConfig& tr = _tracks[track];
+    // Modulating an untouched patch keeps its own filter type; patches without one get the default
+    const FactoryFilter& ff = _factoryFilter[track];
+    const bool keepFactoryType = !tr.filterOverride && ff.valid && ff.filterType != FILTER_NONE;
 
     amy_event e = amy_default_event();
     e.synth = synthChannelForTrack(track);
     e.osc = 0;
-    e.filter_type = static_cast<uint8_t>(tr.filterType);
-    e.filter_freq_coefs[0] = cutoffNormToHz(tr.cutoff);
-    e.resonance = resonanceNormToQ(tr.resonance); // Safe Q >= 0.7 (AMY divides by resonance!)
+    e.filter_type = keepFactoryType ? ff.filterType : static_cast<uint8_t>(tr.p[P_FILTER_TYPE]);
+    e.filter_freq_coefs[0] = cutoffNormToHz(_eff[track][P_CUTOFF]);
+    e.resonance = resonanceNormToQ(_eff[track][P_RESONANCE]); // Safe Q >= 0.7 (AMY divides by resonance!)
     amy_add_event(&e);
 }
 
@@ -1549,6 +1590,7 @@ int16_t* AudioEngine::renderOneBlock() {
     //    and SEQ audition preview auto-release timers (active even when transport is stopped)
     advancePreviewGates(AMY_BLOCK_SIZE);
     advanceSequencer(AMY_BLOCK_SIZE);
+    tickModulation();
 
     // 3. Render one 128-sample stereo AMY block and measure DSP time (`renderUs`).
     //    On ESP32 `amy_update()` runs AMY's dual-core render helper; on Linux `amy_update()`

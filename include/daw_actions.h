@@ -38,6 +38,32 @@ int mapMidiNoteToDrumLane(uint8_t midiNote);
 void recordLiveNote(DawState& state, AudioEngine& audio, uint8_t track,
                     uint8_t midiNote, bool accent, int drumLaneOverride = -1);
 
+/**
+ * @brief Sets any track/global parameter from any source (keys, MIDI CC, later GPIO knobs).
+ *
+ * Clamps, updates `state`, tells the audio engine, allocates effect memory when first needed, and
+ * motion-records the change while REC is armed and the transport runs.
+ */
+void setParam(DawState& state, AudioEngine& audio, uint8_t track, ParamId id, float value);
+
+/** @brief Moves a parameter one key press up/down (`fine` = smaller step) and shows its value. */
+void nudgeParam(DawState& state, AudioEngine& audio, uint8_t track, ParamId id, int dir, bool fine);
+
+/** @brief Resets the `ParamFlags` group(s) of a track to defaults / factory patch. */
+void resetParams(DawState& state, AudioEngine& audio, uint8_t track, uint8_t groups);
+
+/** @brief Keeps writing motion-recorded knobs into the pattern as the playhead moves. Call every UI tick. */
+void tickMotionRec(DawState& state, const AudioEngine& audio);
+
+/** @brief True when `track` has recorded motion in the pattern being edited. */
+bool hasMotion(const DawState& state, uint8_t track);
+
+/** @brief Deletes `track`'s recorded motion from the pattern being edited. */
+void clearMotion(DawState& state, uint8_t track);
+
+/** @brief Stops playback and sends the whole song in `state` to the audio engine (load, new, demo). */
+void pushFullState(DawState& state, AudioEngine& audio);
+
 /** @brief Advances or rewinds a melodic track's preset index by `delta` (wrapping cleanly). */
 void cycleTrackPatch(DawState& state, AudioEngine& audio, uint8_t track, int delta);
 

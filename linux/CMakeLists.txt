@@ -116,9 +116,11 @@ endif()
 set(POND_SHARED_SOURCES
     "${POND_ROOT}/src/audio_engine.cpp"
     "${POND_ROOT}/src/daw_actions.cpp"
+    "${POND_ROOT}/src/fx_bus.cpp"
     "${POND_ROOT}/src/gui_manager.cpp"
     "${POND_ROOT}/src/input_manager.cpp"
     "${POND_ROOT}/src/midi_manager.cpp"
+    "${POND_ROOT}/src/params.cpp"
     "${POND_ROOT}/src/sd_storage.cpp"
     "${POND_ROOT}/src/ui_widgets.cpp"
     "${POND_ROOT}/src/views/view_bank.cpp"

@@ -8,6 +8,7 @@
 #include "platform_hal.h"
 
 #include <stdio.h>
+#include <string.h>
 
 namespace pond {
 namespace actions {
@@ -152,14 +153,210 @@ void recordLiveNote(DawState& state, AudioEngine& audio, uint8_t track,
     }
 }
 
+namespace {
+
+void writeMotion(DawState& state, uint8_t pattern, uint8_t step, uint8_t track, uint8_t param) {
+    for (MotionLane& lane : state.editBank.slots[pattern].motion) {
+        if (lane.track == track && lane.param == param) {
+            lane.val[step] = static_cast<uint8_t>(state.tracks[track].p[param] * MOTION_SCALE + 0.5f);
+            state.patternDirty = true;
+            return;
+        }
+    }
+}
+
+void recordMotion(DawState& state, const AudioEngine& audio, uint8_t track, uint8_t param) {
+    const auto& tel = audio.telemetry();
+    if (!state.liveRec || !tel.playing || !(paramDef(param).flags & PF_MOD)) return;
+    const uint8_t pattern = (tel.playingPattern < NUM_PATTERNS) ? tel.playingPattern : 0;
+    const uint8_t step = telemetryStep(tel);
+
+    // Reuse this knob's lane, or claim a free one
+    MotionLane* lane = nullptr;
+    for (MotionLane& l : state.editBank.slots[pattern].motion) {
+        if (l.track == track && l.param == param) { lane = &l; break; }
+        if (!l.used() && !lane) lane = &l;
+    }
+    if (!lane) {
+        showToast(state, "MOTION FULL (4/PATTERN)", 1200);
+        return;
+    }
+    lane->track = track;
+    lane->param = param;
+
+    if (pattern != state.motionPattern) {
+        for (auto& latch : state.motionLatch) latch = {};
+        state.motionPattern = pattern;
+    }
+    DawState::MotionLatch* slot = nullptr;
+    bool anyActive = false;
+    for (auto& latch : state.motionLatch) {
+        anyActive |= (latch.param != P_NONE);
+        if (latch.param == param && latch.track == track) { slot = &latch; break; }
+        if (latch.param == P_NONE && !slot) slot = &latch;
+    }
+    if (!anyActive) state.motionStep = step;
+    if (slot) {
+        slot->track = track;
+        slot->param = param;
+        slot->stepsLeft = NUM_STEPS - 1; // Hold the knob's position for the rest of the loop
+    }
+    writeMotion(state, pattern, step, track, param);
+}
+
+/** Allocates delay/reverb memory if any knob, LFO or motion lane can feed that effect. */
+void ensureFx(DawState& state, AudioEngine& audio) {
+    auto feeds = [&](ParamId send) {
+        for (const TrackConfig& tr : state.tracks) {
+            if (tr.p[send] > 0.0f) return true;
+            if (tr.p[P_LFO_DEPTH] > 0.0f && LFO_DEST_PARAM[static_cast<int>(tr.p[P_LFO_DEST])] == send) return true;
+        }
+        for (const Pattern& pat : state.editBank.slots) {
+            for (const MotionLane& lane : pat.motion) if (lane.param == send) return true;
+        }
+        return false;
+    };
+    if (!audio.prepareFx(feeds(P_DELAY_SEND), feeds(P_REVERB_SEND))) {
+        showToast(state, "NOT ENOUGH RAM FOR FX", 1500);
+    }
+}
+
+} // namespace
+
+void setParam(DawState& state, AudioEngine& audio, uint8_t track, ParamId id, float value) {
+    value = clampParam(id, value);
+    if (isGlobalParam(id)) {
+        state.globals[id - P_GLOBAL_FIRST] = value;
+        audio.setParam(0, id, value);
+        state.dirty = true;
+        return;
+    }
+    if (!isTrackParam(id) || track >= NUM_TRACKS) return;
+    const uint8_t flags = paramDef(id).flags;
+    if ((flags & PF_MELODIC) && track >= NUM_MELODIC_TRACKS) return;
+
+    TrackConfig& tr = state.tracks[track];
+    tr.p[id] = value;
+    if (flags & PF_FILTER) tr.filterOverride = true;
+    if (flags & PF_ADSR) tr.adsrOverride = true;
+    state.dirty = true;
+    recordMotion(state, audio, track, id);
+    if (flags & (PF_FX | PF_LFO)) ensureFx(state, audio);
+    audio.setParam(track, id, value);
+}
+
+void nudgeParam(DawState& state, AudioEngine& audio, uint8_t track, ParamId id, int dir, bool fine) {
+    const ParamDef& def = paramDef(id);
+    float v = state.param(track, id) + static_cast<float>(dir) * def.step * ((fine && !def.options) ? 0.3f : 1.0f);
+    // Only offer LFO destinations that exist on drums
+    if (id == P_LFO_DEST && track == DRUM_TRACK && v < LFO_DEST_FIRST_DRUM) {
+        v = static_cast<float>(dir > 0 ? LFO_DEST_FIRST_DRUM : LFO_DEST_COUNT - 1);
+    }
+    setParam(state, audio, track, id, v);
+
+    char val[12], msg[32];
+    formatParam(id, state.param(track, id), val, sizeof(val));
+    if (isGlobalParam(id)) snprintf(msg, sizeof(msg), "FX %s %s", def.name, val);
+    else snprintf(msg, sizeof(msg), "T%u %s %s", track + 1U, def.name, val);
+    if (state.toastUntilMs <= platform::nowMs() || strncmp(state.toastText, "NOT ENOUGH", 10) != 0) {
+        showToast(state, msg, 700);
+    }
+}
+
+void resetParams(DawState& state, AudioEngine& audio, uint8_t track, uint8_t groups) {
+    if (track >= NUM_TRACKS) return;
+    TrackConfig& tr = state.tracks[track];
+    tr.resetParams(groups);
+    if (track < NUM_MELODIC_TRACKS && (groups & (PF_FILTER | PF_ADSR))) audio.resetParams(track, groups);
+    for (uint8_t id = 0; id < TRACK_PARAM_COUNT; ++id) {
+        const uint8_t flags = paramDef(id).flags;
+        if ((flags & groups) && !(flags & (PF_FILTER | PF_ADSR))) {
+            audio.setParam(track, static_cast<ParamId>(id), tr.p[id]);
+        }
+    }
+    state.dirty = true;
+}
+
+void tickMotionRec(DawState& state, const AudioEngine& audio) {
+    bool anyActive = false;
+    for (const auto& latch : state.motionLatch) anyActive |= (latch.param != P_NONE);
+    if (!anyActive) return;
+
+    const auto& tel = audio.telemetry();
+    if (!state.liveRec || !tel.playing || tel.playingPattern != state.motionPattern) {
+        for (auto& latch : state.motionLatch) latch = {};
+        return;
+    }
+    const uint8_t now = telemetryStep(tel);
+    while (state.motionStep != now) {
+        state.motionStep = static_cast<uint8_t>((state.motionStep + 1U) % NUM_STEPS);
+        for (auto& latch : state.motionLatch) {
+            if (latch.param == P_NONE) continue;
+            writeMotion(state, state.motionPattern, state.motionStep, latch.track, latch.param);
+            if (--latch.stepsLeft == 0) latch = {};
+        }
+    }
+}
+
+bool hasMotion(const DawState& state, uint8_t track) {
+    for (const MotionLane& lane : state.activePattern().motion) {
+        if (lane.used() && lane.track == track) return true;
+    }
+    return false;
+}
+
+void clearMotion(DawState& state, uint8_t track) {
+    for (auto& latch : state.motionLatch) latch = {};
+    const bool had = hasMotion(state, track);
+    for (MotionLane& lane : state.activePattern().motion) {
+        if (lane.track == track) lane = MotionLane{};
+    }
+    if (had) state.patternDirty = true;
+    showToast(state, had ? "MOTION CLEARED" : "NO MOTION HERE", 900);
+}
+
+void pushFullState(DawState& state, AudioEngine& audio) {
+    // One burst must fit the audio command queue (128) with room for what is already waiting
+    static_assert(NUM_TRACKS * (TRACK_PARAM_COUNT + 2) + GLOBAL_PARAM_COUNT + 8 <= 96, "enlarge _cmdQueue");
+
+    releaseAllNotes(state, audio);
+    state.liveRec = false;
+    for (auto& latch : state.motionLatch) latch = {};
+    audio.stopTransport();
+    audio.allNotesOff();
+
+    audio.setBpm(state.bpm);
+    audio.setSwing(state.swingPct);
+    audio.setLoopSingle(state.loopSinglePattern);
+    audio.setQueuedPattern(static_cast<int8_t>(state.currentPlayPattern));
+    state.patternDirty = true;
+    commitPatternIfDirty(state, audio);
+
+    ensureFx(state, audio);
+    for (int i = 0; i < GLOBAL_PARAM_COUNT; ++i) {
+        audio.setParam(0, static_cast<ParamId>(P_GLOBAL_FIRST + i), state.globals[i]);
+    }
+    for (uint8_t t = 0; t < NUM_TRACKS; ++t) {
+        const TrackConfig& tr = state.tracks[t];
+        if (t < NUM_MELODIC_TRACKS) audio.setTrackPatch(t, tr.engine, tr.patchIdx);
+        for (uint8_t id = 0; id < TRACK_PARAM_COUNT; ++id) {
+            const uint8_t flags = paramDef(id).flags;
+            if ((flags & PF_FILTER) && !tr.filterOverride) continue; // Keep the factory patch sound
+            if ((flags & PF_ADSR) && !tr.adsrOverride) continue;
+            audio.setParam(t, static_cast<ParamId>(id), tr.p[id]);
+        }
+        audio.setTrackMute(t, tr.muted);
+    }
+    state.dirty = true;
+}
+
 void cycleTrackPatch(DawState& state, AudioEngine& audio, uint8_t track, int delta) {
     if (track >= NUM_MELODIC_TRACKS) return;
     TrackConfig& tr = state.tracks[track];
     uint8_t maxP = (tr.engine == ENGINE_PIANO) ? 4 : 128;
     int next = (static_cast<int>(tr.patchIdx) + delta + maxP) % maxP;
     tr.patchIdx = static_cast<uint8_t>(next);
-    resetTrackFilter(tr);
-    resetTrackAdsr(tr);
+    tr.resetParams(PF_FILTER | PF_ADSR);
     releaseAllNotes(state, audio);
     audio.setTrackPatch(track, tr.engine, tr.patchIdx);
 
@@ -174,8 +371,7 @@ void cycleTrackEngine(DawState& state, AudioEngine& audio, uint8_t track) {
     EngineType next = static_cast<EngineType>((tr.engine + 1) % 3); // JUNO -> DX7 -> PIANO
     tr.engine = next;
     tr.patchIdx = 0;
-    resetTrackFilter(tr);
-    resetTrackAdsr(tr);
+    tr.resetParams(PF_FILTER | PF_ADSR);
     releaseAllNotes(state, audio);
     audio.setTrackPatch(track, tr.engine, tr.patchIdx);
 
@@ -305,16 +501,9 @@ void pastePattern(DawState& state, uint8_t idx) {
 
 void clearPattern(DawState& state, uint8_t idx) {
     if (idx >= NUM_PATTERNS) return;
-    Pattern& p = state.editBank.slots[idx];
-    for (int t = 0; t < NUM_MELODIC_TRACKS; ++t) {
-        for (int s = 0; s < NUM_STEPS; ++s) {
-            p.melodic[t][s] = {0, 2, STEP_NONE};
-        }
-    }
-    for (int s = 0; s < NUM_STEPS; ++s) {
-        p.drumMask[s] = 0;
-        p.drumAccent[s] = 0;
-    }
+    const bool keepEnabled = state.editBank.slots[idx].enabled;
+    state.editBank.slots[idx] = Pattern{};
+    state.editBank.slots[idx].enabled = keepEnabled;
     state.patternDirty = true;
     char msg[24];
     snprintf(msg, sizeof(msg), "CLEARED P%u", idx + 1U);

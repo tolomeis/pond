@@ -54,6 +54,23 @@ void sendUsbPacket(const uint8_t* data, uint8_t len) {
 }
 #endif
 
+/** Standard MIDI CC numbers -> Pond parameters. */
+ParamId paramForCc(uint8_t cc) {
+    switch (cc) {
+        case 7:  return P_VOLUME;
+        case 1:                      // Mod wheel
+        case 74: return P_CUTOFF;    // Brightness
+        case 71: return P_RESONANCE;
+        case 73: return P_ENV_ATTACK;
+        case 75: return P_ENV_DECAY;
+        case 72: return P_ENV_RELEASE;
+        case 77: return P_LFO_DEPTH; // Vibrato depth
+        case 91: return P_REVERB_SEND;
+        case 94: return P_DELAY_SEND;
+        default: return P_NONE;
+    }
+}
+
 int8_t resolveMidiInTrack(const DawState& state, uint8_t ch0) {
     if (state.midi.inMode == MIDI_IN_OMNI) {
         return static_cast<int8_t>(state.activeTrack);
@@ -334,50 +351,8 @@ void MidiManager::handleChannelMessage(uint8_t status, uint8_t d0, uint8_t d1,
                 state.dirty = true;
                 break;
             }
-            if (d0 == 7U) { // Channel Volume
-                state.tracks[trIdx].volume = norm;
-                audio.setTrackVolume(trIdx, norm);
-                state.dirty = true;
-                break;
-            }
-            if (trIdx >= NUM_MELODIC_TRACKS) break;
-
-            TrackConfig& tr = state.tracks[trIdx];
-            switch (d0) {
-                case 1U:  // Mod Wheel -> Filter Cutoff
-                case 74U: // Brightness -> Filter Cutoff
-                    tr.cutoff = norm;
-                    tr.filterOverride = true;
-                    audio.setSynthParam(trIdx, PARAM_CUTOFF, norm);
-                    state.dirty = true;
-                    break;
-                case 71U: // Resonance / Timbre
-                    tr.resonance = norm;
-                    tr.filterOverride = true;
-                    audio.setSynthParam(trIdx, PARAM_RESONANCE, norm);
-                    state.dirty = true;
-                    break;
-                case 73U: // Attack Time
-                    tr.envAttack = norm;
-                    tr.adsrOverride = true;
-                    audio.setSynthParam(trIdx, PARAM_ENV_ATTACK, norm);
-                    state.dirty = true;
-                    break;
-                case 75U: // Decay Time
-                    tr.envDecay = norm;
-                    tr.adsrOverride = true;
-                    audio.setSynthParam(trIdx, PARAM_ENV_DECAY, norm);
-                    state.dirty = true;
-                    break;
-                case 72U: // Release Time
-                    tr.envRelease = norm;
-                    tr.adsrOverride = true;
-                    audio.setSynthParam(trIdx, PARAM_ENV_RELEASE, norm);
-                    state.dirty = true;
-                    break;
-                default:
-                    break;
-            }
+            const ParamId param = paramForCc(d0);
+            if (param != P_NONE) actions::setParam(state, audio, trIdx, param, norm);
             break;
         }
 
@@ -386,8 +361,7 @@ void MidiManager::handleChannelMessage(uint8_t status, uint8_t d0, uint8_t d1,
             TrackConfig& tr = state.tracks[trIdx];
             uint8_t maxP = (tr.engine == ENGINE_PIANO) ? 4 : 128;
             tr.patchIdx = static_cast<uint8_t>(d0 % maxP);
-            resetTrackFilter(tr);
-            resetTrackAdsr(tr);
+            tr.resetParams(PF_FILTER | PF_ADSR);
             audio.setTrackPatch(trIdx, tr.engine, tr.patchIdx);
             snprintf(state.midi.lastMsg, sizeof(state.midi.lastMsg),
                      "C%u PC:%u", static_cast<unsigned>(ch0 + 1U), static_cast<unsigned>(d0));

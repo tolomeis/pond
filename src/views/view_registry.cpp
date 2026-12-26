@@ -70,9 +70,9 @@ static const ViewDef kViews[VIEW_COUNT] = {
         "SYNTH",
         {
             ";/. ,// ' : Track / Patch / Engine",
-            "v / ENT   : Toggle FLT <-> ADSR view",
-            "FLT: q/w Cut a/s Res x:Type Sh+x:Rst",
-            "ENV: q/w A e/r D a/s S d/f R BS:Rst"
+            "v/ENT: FLT>ENV>LFO>FX   BS: Reset",
+            "Knobs: q/w a/s e/r d/f t/y  x/z:Mode",
+            "REC+PLAY: records knobs  DEL: Clear"
         },
         false,
         views::synthOnInput,

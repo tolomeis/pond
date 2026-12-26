@@ -1,7 +1,7 @@
 /**
  * @file view_synth.cpp
- * @brief `VIEW_SYNTH`: Per-track sound design editor with Filter + Response Curve (`FLT`)
- *        and Amp ADSR Envelope + Live Graph (`ENV`) sub-pages, ready for future `MOD` tab.
+ * @brief `VIEW_SYNTH`: Per-track sound design. Sub-pages: filter (`FLT`), amp envelope (`ENV`),
+ *        LFO (`LFO`) and delay/reverb sends (`FX`).
  */
 
 #include "view_registry.h"
@@ -17,196 +17,133 @@ namespace views {
 
 namespace {
 
-void formatEnvMs(uint32_t ms, char* out, size_t outLen) {
-    if (ms >= 1000U) {
-        snprintf(out, outLen, "%.1fs", static_cast<float>(ms) / 1000.0f);
-    } else {
-        snprintf(out, outLen, "%lum", static_cast<unsigned long>(ms));
-    }
+/** @brief Keys that move one parameter. Without a `dec` key, `inc` cycles through its options. */
+struct KnobKeys {
+    ParamId id;
+    char dec;
+    char inc;
+};
+
+struct PageDef {
+    const char* tab;
+    uint8_t groups; ///< `ParamFlags` groups reset by Backspace
+    bool drums;     ///< Also available for the drum track
+    uint8_t knobCount;
+    KnobKeys knobs[5];
+};
+
+const PageDef PAGES[SYNTH_PAGE_COUNT] = {
+    {"FLT", PF_FILTER, false, 3, {{P_CUTOFF, 'q', 'w'}, {P_RESONANCE, 'a', 's'}, {P_FILTER_TYPE, 0, 'x'}}},
+    {"ENV", PF_ADSR,   false, 4, {{P_ENV_ATTACK, 'q', 'w'}, {P_ENV_DECAY, 'e', 'r'},
+                                  {P_ENV_SUSTAIN, 'a', 's'}, {P_ENV_RELEASE, 'd', 'f'}}},
+    {"LFO", PF_LFO,    true,  4, {{P_LFO_RATE, 'q', 'w'}, {P_LFO_DEPTH, 'a', 's'},
+                                  {P_LFO_SHAPE, 0, 'x'}, {P_LFO_DEST, 0, 'z'}}},
+    {"FX",  PF_FX,     true,  5, {{P_DELAY_SEND, 'q', 'w'}, {P_REVERB_SEND, 'a', 's'},
+                                  {P_DELAY_TIME, 'e', 'r'}, {P_DELAY_FEEDBACK, 'd', 'f'}, {P_REVERB_SIZE, 't', 'y'}}},
+};
+
+const PageDef& currentPage(const DawState& state) {
+    return PAGES[state.synthPage < SYNTH_PAGE_COUNT ? state.synthPage : 0];
 }
 
-float clamp01(float v) {
-    return (v < 0.0f) ? 0.0f : (v > 1.0f ? 1.0f : v);
+/** @brief Track shown by the current page (drums have no filter or envelope page). */
+uint8_t shownTrack(const DawState& state) {
+    const uint8_t count = currentPage(state).drums ? NUM_TRACKS : NUM_MELODIC_TRACKS;
+    return (state.activeTrack < count) ? state.activeTrack : 0;
 }
 
-void tweakAdsrStage(DawState& state, AudioEngine& audio, uint8_t trIdx,
-                    uint8_t stage, float delta) {
-    TrackConfig& tr = state.tracks[trIdx];
-    state.activeTrack = trIdx;
-    state.adsrStage = stage;
-    tr.adsrOverride = true;
+void drawKnobRow(PondCanvas& canvas, const UiPalette& pal, const DawState& state, uint8_t track,
+                 ParamId id, int y, int w, int labelW, bool active, bool focused, uint16_t col) {
+    char val[12];
+    const float v = state.param(track, id);
+    if (active) formatParam(id, v, val, sizeof(val));
+    else snprintf(val, sizeof(val), "----");
+    ui::drawLabeledParam(canvas, pal, 6, y, w, paramDef(id).name, val,
+                         paramNorm(id, v), active, col, focused, labelW, 32);
+}
 
-    char msg[24] = {0};
-    char tBuf[10] = {0};
-    switch (stage) {
-        case 0:
-            tr.envAttack = clamp01(tr.envAttack + delta);
-            audio.setSynthParam(trIdx, PARAM_ENV_ATTACK, tr.envAttack);
-            formatEnvMs(envAttackNormToMs(tr.envAttack), tBuf, sizeof(tBuf));
-            snprintf(msg, sizeof(msg), "T%u ATK %s", trIdx + 1, tBuf);
-            break;
-        case 1:
-            tr.envDecay = clamp01(tr.envDecay + delta);
-            audio.setSynthParam(trIdx, PARAM_ENV_DECAY, tr.envDecay);
-            formatEnvMs(envTimeNormToMs(tr.envDecay), tBuf, sizeof(tBuf));
-            snprintf(msg, sizeof(msg), "T%u DEC %s", trIdx + 1, tBuf);
-            break;
-        case 2:
-            tr.envSustain = clamp01(tr.envSustain + delta);
-            audio.setSynthParam(trIdx, PARAM_ENV_SUSTAIN, tr.envSustain);
-            snprintf(msg, sizeof(msg), "T%u SUS %d%%", trIdx + 1,
-                     static_cast<int>(tr.envSustain * 100.0f + 0.5f));
-            break;
-        case 3:
-            tr.envRelease = clamp01(tr.envRelease + delta);
-            audio.setSynthParam(trIdx, PARAM_ENV_RELEASE, tr.envRelease);
-            formatEnvMs(envTimeNormToMs(tr.envRelease), tBuf, sizeof(tBuf));
-            snprintf(msg, sizeof(msg), "T%u REL %s", trIdx + 1, tBuf);
-            break;
-        default:
-            break;
+void drawLfoGraph(PondCanvas& canvas, const UiPalette& pal, int x, int y, int w, int h,
+                  uint8_t shape, float depth, uint16_t col) {
+    static const float RANDOM_STEPS[4] = {0.6f, -0.8f, 0.2f, 0.95f};
+    const int mid = y + h / 2;
+    canvas.drawFastHLine(x, mid, w, pal.border);
+    int prevY = mid;
+    for (int i = 0; i < w; ++i) {
+        const float cycles = static_cast<float>(i) * 2.0f / static_cast<float>(w); // Two cycles wide
+        const float phase = cycles - static_cast<float>(static_cast<int>(cycles));
+        const float wave = lfoWave(shape, phase, RANDOM_STEPS[static_cast<int>(cycles * 2.0f) & 3]);
+        const int py = mid - static_cast<int>(wave * depth * static_cast<float>(h / 2 - 2));
+        if (i > 0) canvas.drawLine(x + i - 1, prevY, x + i, py, depth > 0.0f ? col : pal.muted);
+        prevY = py;
     }
-    actions::showToast(state, msg, 700);
 }
 
 } // namespace
 
 void synthOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
-    // Clamp target to melodic tracks (0..2) so SYNTH controls always match the displayed track
-    uint8_t trIdx = (state.activeTrack < NUM_MELODIC_TRACKS) ? state.activeTrack : 0;
+    uint8_t trIdx = shownTrack(state);
+    const uint8_t trackCount = currentPage(state).drums ? NUM_TRACKS : NUM_MELODIC_TRACKS;
 
-    // Up/Down selects melodic track T1..T3; Left/Right browses presets
-    if (in.navUp) {
-        state.activeTrack = (trIdx + NUM_MELODIC_TRACKS - 1) % NUM_MELODIC_TRACKS;
+    // Up/Down selects the track; Left/Right browses presets
+    if (in.navUp || in.navDown) {
+        actions::releaseAllNotes(state, audio);
+        state.activeTrack = static_cast<uint8_t>((trIdx + (in.navUp ? trackCount - 1 : 1)) % trackCount);
+        trIdx = state.activeTrack;
         state.dirty = true;
     }
-    if (in.navDown) {
-        state.activeTrack = (trIdx + 1) % NUM_MELODIC_TRACKS;
-        state.dirty = true;
-    }
-    if (in.navLeft) {
-        state.activeTrack = trIdx;
-        actions::cycleTrackPatch(state, audio, trIdx, -1);
-    }
-    if (in.navRight) {
-        state.activeTrack = trIdx;
-        actions::cycleTrackPatch(state, audio, trIdx, +1);
-    }
+    if (in.navLeft) actions::cycleTrackPatch(state, audio, trIdx, -1);
+    if (in.navRight) actions::cycleTrackPatch(state, audio, trIdx, +1);
 
-    // 'v' or Enter switches between SYNTH sub-pages (FLT <-> ENV, future: MOD)
     if (in.enter || in.plainPressed('v')) {
         state.synthPage = static_cast<SynthSubPage>((state.synthPage + 1) % SYNTH_PAGE_COUNT);
-        actions::showToast(state,
-                           (state.synthPage == SYNTH_PAGE_ADSR) ? "SYNTH: AMP ADSR" : "SYNTH: FILTER",
-                           700);
+        state.dirty = true;
+        return;
     }
 
-    // Backspace resets the active sub-page (Filter or ADSR) back to factory patch snapshot
-    if (in.backspace) {
-        TrackConfig& tr = state.tracks[trIdx];
-        state.activeTrack = trIdx;
-        if (state.synthPage == SYNTH_PAGE_ADSR) {
-            resetTrackAdsr(tr);
-            audio.setSynthParam(trIdx, PARAM_ADSR_RESET, 0.0f);
-            actions::showToast(state, "ADSR: FACTORY", 800);
-        } else {
-            resetTrackFilter(tr);
-            audio.setSynthParam(trIdx, PARAM_FILTER_RESET, 0.0f);
-            actions::showToast(state, "FILTER: FACTORY", 800);
-        }
+    const PageDef& page = currentPage(state);
+    if (in.del) {
+        actions::clearMotion(state, trIdx);
+    } else if (in.backspace || (in.noMod && in.shift && in.keyPressed('x') && (page.groups & (PF_FILTER | PF_ADSR)))) {
+        actions::resetParams(state, audio, trIdx, page.groups);
+        char msg[24];
+        snprintf(msg, sizeof(msg), "T%u %s RESET", trIdx + 1U, page.tab);
+        actions::showToast(state, msg, 800);
+        return;
     }
 
     if (!in.noMod) return;
 
-    TrackConfig& tr = state.tracks[trIdx];
-
-    if (in.keyPressed('\'')) {
-        state.activeTrack = trIdx;
-        actions::cycleTrackEngine(state, audio, trIdx);
-    }
+    if (in.keyPressed('\'')) actions::cycleTrackEngine(state, audio, trIdx);
     if (in.keyPressed('[')) actions::adjustSwing(state, audio, -2);
     if (in.keyPressed(']')) actions::adjustSwing(state, audio, +2);
 
-    if (state.synthPage == SYNTH_PAGE_FILTER) {
-        // q / w: Filter Cutoff Down / Up (Shift for fine 2% steps, normal 5% sweeps)
-        if (in.keyPressed('q') || in.keyPressed('w')) {
-            state.activeTrack = trIdx;
-            float step = in.shift ? 0.02f : 0.05f;
-            tr.cutoff = clamp01(tr.cutoff + (in.keyPressed('w') ? step : -step));
-            tr.filterOverride = true;
-            audio.setSynthParam(trIdx, PARAM_CUTOFF, tr.cutoff);
-            float hz = cutoffNormToHz(tr.cutoff);
-            char msg[24];
-            if (hz >= 1000.0f) {
-                snprintf(msg, sizeof(msg), "T%u CUT %.1fkHz", trIdx + 1, hz / 1000.0f);
-            } else {
-                snprintf(msg, sizeof(msg), "T%u CUT %dHz", trIdx + 1, static_cast<int>(hz + 0.5f));
-            }
-            actions::showToast(state, msg, 700);
+    for (uint8_t i = 0; i < page.knobCount; ++i) {
+        const KnobKeys& k = page.knobs[i];
+        const bool inc = in.keyPressed(k.inc);
+        const bool dec = k.dec && in.keyPressed(k.dec);
+        if (!inc && !dec) continue;
+        if (page.groups & PF_ADSR) state.adsrStage = i;
+        if (!k.dec && state.param(trIdx, k.id) >= static_cast<float>(paramDef(k.id).options - 1)) {
+            // Cycling past the last option wraps to the first (nudge skips ones drums can't use)
+            state.tracks[trIdx].p[k.id] = -1.0f;
         }
-
-        // a / s: Filter Resonance Down / Up
-        if (in.keyPressed('a') || in.keyPressed('s')) {
-            state.activeTrack = trIdx;
-            float step = in.shift ? 0.03f : 0.08f;
-            tr.resonance = clamp01(tr.resonance + (in.keyPressed('s') ? step : -step));
-            tr.filterOverride = true;
-            audio.setSynthParam(trIdx, PARAM_RESONANCE, tr.resonance);
-            char msg[24];
-            snprintf(msg, sizeof(msg), "T%u RES Q%.1f", trIdx + 1, resonanceNormToQ(tr.resonance));
-            actions::showToast(state, msg, 700);
-        }
-
-        // x: Cycle Filter Type (Shift+x restores snapshotted factory filter with 0 ms dropout)
-        if (in.keyPressed('x')) {
-            state.activeTrack = trIdx;
-            if (in.shift) {
-                resetTrackFilter(tr);
-                audio.setSynthParam(trIdx, PARAM_FILTER_RESET, 0.0f);
-                actions::showToast(state, "FILTER: FACTORY", 800);
-            } else {
-                tr.filterType = static_cast<FilterType>((tr.filterType + 1) % FLT_COUNT);
-                tr.filterOverride = true;
-                audio.setSynthParam(trIdx, PARAM_FILTER_TYPE, static_cast<float>(tr.filterType));
-                char msg[24];
-                snprintf(msg, sizeof(msg), "T%u FLT: %s", trIdx + 1, FILTER_SHORT_NAMES[tr.filterType]);
-                actions::showToast(state, msg, 800);
-            }
-        }
-    } else if (state.synthPage == SYNTH_PAGE_ADSR) {
-        // Ergonomic 2x2 QWERTY layout: q/w=Attack, e/r=Decay, a/s=Sustain, d/f=Release
-        const float step = in.shift ? 0.02f : 0.06f;
-        if (in.keyPressed('q')) tweakAdsrStage(state, audio, trIdx, 0, -step);
-        if (in.keyPressed('w')) tweakAdsrStage(state, audio, trIdx, 0, +step);
-        if (in.keyPressed('e')) tweakAdsrStage(state, audio, trIdx, 1, -step);
-        if (in.keyPressed('r')) tweakAdsrStage(state, audio, trIdx, 1, +step);
-        if (in.keyPressed('a')) tweakAdsrStage(state, audio, trIdx, 2, -step);
-        if (in.keyPressed('s')) tweakAdsrStage(state, audio, trIdx, 2, +step);
-        if (in.keyPressed('d')) tweakAdsrStage(state, audio, trIdx, 3, -step);
-        if (in.keyPressed('f')) tweakAdsrStage(state, audio, trIdx, 3, +step);
-
-        // Shift+x also resets ADSR (mirrors Filter sub-page reset shortcut)
-        if (in.shift && in.keyPressed('x')) {
-            state.activeTrack = trIdx;
-            resetTrackAdsr(tr);
-            audio.setSynthParam(trIdx, PARAM_ADSR_RESET, 0.0f);
-            actions::showToast(state, "ADSR: FACTORY", 800);
-        }
+        actions::nudgeParam(state, audio, trIdx, k.id, inc ? +1 : -1, in.shift);
     }
 }
 
 void synthOnDraw(PondCanvas& canvas, const UiPalette& pal,
                  const DawState& state, const AudioTelemetry& /*tel*/) {
-    const uint8_t trIdx = (state.activeTrack < NUM_MELODIC_TRACKS) ? state.activeTrack : 0;
+    const PageDef& page = currentPage(state);
+    const uint8_t trIdx = shownTrack(state);
     const TrackConfig& tr = state.tracks[trIdx];
     const uint16_t tCol = trackColor(pal, trIdx);
 
-    // Row 1 (y = 20..31): Clean underlined Track tabs (T1 T2 T3) + Engine + Sub-page tabs (FLT | ENV)
-    static const char* const TRK_PILLS[NUM_MELODIC_TRACKS] = {"T1", "T2", "T3"};
-    for (uint8_t t = 0; t < NUM_MELODIC_TRACKS; ++t) {
+    // Row 1 (y = 20..31): Track tabs + Engine + motion marker + Sub-page tabs
+    static const char* const TRK_PILLS[NUM_TRACKS] = {"T1", "T2", "T3", "T4"};
+    for (uint8_t t = 0; t < (page.drums ? NUM_TRACKS : NUM_MELODIC_TRACKS); ++t) {
         bool sel = (t == trIdx);
         uint16_t col = trackColor(pal, t);
-        int tx = 6 + t * 22;
+        int tx = 6 + t * 20;
         canvas.setTextColor(sel ? col : pal.muted);
         canvas.drawString(TRK_PILLS[t], tx, 20);
         if (sel) {
@@ -216,23 +153,22 @@ void synthOnDraw(PondCanvas& canvas, const UiPalette& pal,
     }
 
     canvas.setTextColor(engineColor(pal, tr.engine));
-    canvas.drawString(ENGINE_SHORT_NAMES[tr.engine], 78, 20);
-
-    const bool isFlt = (state.synthPage == SYNTH_PAGE_FILTER);
-    const bool isEnv = (state.synthPage == SYNTH_PAGE_ADSR);
-
-    canvas.setTextColor(isFlt ? pal.text : pal.muted);
-    canvas.drawString("FLT", 184, 20);
-    if (isFlt) {
-        canvas.drawFastHLine(184, 29, 18, pal.cyan);
-        canvas.drawFastHLine(184, 30, 18, pal.cyan);
+    canvas.drawString(ENGINE_SHORT_NAMES[tr.engine], 90, 20);
+    if (actions::hasMotion(state, trIdx)) {
+        canvas.setTextColor(pal.coral);
+        canvas.drawString("M", 128, 20);
     }
 
-    canvas.setTextColor(isEnv ? pal.text : pal.muted);
-    canvas.drawString("ENV", 212, 20);
-    if (isEnv) {
-        canvas.drawFastHLine(212, 29, 18, pal.amber);
-        canvas.drawFastHLine(212, 30, 18, pal.amber);
+    for (uint8_t i = 0; i < SYNTH_PAGE_COUNT; ++i) {
+        const bool sel = (i == state.synthPage);
+        const int tx = 142 + i * 25;
+        canvas.setTextColor(sel ? pal.text : pal.muted);
+        canvas.drawString(PAGES[i].tab, tx, 20);
+        if (sel) {
+            const int tw = static_cast<int>(strlen(PAGES[i].tab)) * 6;
+            canvas.drawFastHLine(tx, 29, tw, pal.cyan);
+            canvas.drawFastHLine(tx, 30, tw, pal.cyan);
+        }
     }
 
     // Row 2 (y = 35..43): Active Patch name + subtle EDIT / PTCH state tag
@@ -244,88 +180,70 @@ void synthOnDraw(PondCanvas& canvas, const UiPalette& pal,
     canvas.setTextColor(pal.text);
     canvas.drawString(patchLine, 6, 35);
 
-    const bool pageEdited = isEnv ? tr.adsrOverride : tr.filterOverride;
-    canvas.setTextColor(pageEdited ? pal.amber : pal.muted);
-    canvas.setTextDatum(top_right);
-    canvas.drawString(pageEdited ? "EDIT" : "PTCH", SCREEN_W - 6, 35);
-    canvas.setTextDatum(top_left);
+    const bool isFlt = (state.synthPage == SYNTH_PAGE_FILTER);
+    const bool isEnv = (state.synthPage == SYNTH_PAGE_ADSR);
+    if (isFlt || isEnv) {
+        const bool pageEdited = isEnv ? tr.adsrOverride : tr.filterOverride;
+        canvas.setTextColor(pageEdited ? pal.amber : pal.muted);
+        canvas.setTextDatum(top_right);
+        canvas.drawString(pageEdited ? "EDIT" : "PTCH", SCREEN_W - 6, 35);
+        canvas.setTextDatum(top_left);
+    }
 
     canvas.drawFastHLine(4, 46, SCREEN_W - 8, pal.border);
 
-    // Spacious frameless OP-1 workspace (y = 50..117 — 24 px taller without bottom hint box!)
-    if (isFlt) {
-        const uint8_t ftIdx = (tr.filterType < FLT_COUNT) ? static_cast<uint8_t>(tr.filterType) : 0;
-        const bool fltActive = tr.filterOverride && (tr.filterType != FLT_NONE);
-
-        // Filter Mode readout (left-aligned, clean underline)
-        canvas.setTextColor(pal.muted);
-        canvas.drawString("TYPE", 6, 54);
-        ui::drawBadge(canvas, pal, 40, 52, 36, 12,
-                      fltActive ? pal.amber : pal.card,
-                      fltActive ? pal.bg : pal.muted,
-                      tr.filterOverride ? FILTER_SHORT_NAMES[ftIdx] : "PTCH", 6);
-
-        // Cutoff slider
-        char cutVal[10];
-        if (tr.filterOverride) {
-            float hz = cutoffNormToHz(tr.cutoff);
-            if (hz >= 1000.0f) {
-                snprintf(cutVal, sizeof(cutVal), "%.1fk", hz / 1000.0f);
-            } else {
-                snprintf(cutVal, sizeof(cutVal), "%dH", static_cast<int>(hz + 0.5f));
+    // Workspace (y = 50..117)
+    const uint16_t rowCols[5] = {pal.cyan, pal.amber, pal.mint, pal.violet, pal.coral};
+    switch (state.synthPage) {
+        case SYNTH_PAGE_ADSR:
+            for (uint8_t i = 0; i < page.knobCount; ++i) {
+                drawKnobRow(canvas, pal, state, trIdx, page.knobs[i].id, 53 + i * 16, 128, 22,
+                            tr.adsrOverride, state.adsrStage == i, rowCols[i]);
             }
-        } else {
-            snprintf(cutVal, sizeof(cutVal), "----");
+            ui::drawAdsrGraph(canvas, pal, 142, 51, 92, 65,
+                              tr.p[P_ENV_ATTACK], tr.p[P_ENV_DECAY], tr.p[P_ENV_SUSTAIN], tr.p[P_ENV_RELEASE],
+                              tr.adsrOverride, tCol, static_cast<int8_t>(state.adsrStage));
+            break;
+
+        case SYNTH_PAGE_LFO:
+            for (uint8_t i = 0; i < page.knobCount; ++i) {
+                drawKnobRow(canvas, pal, state, trIdx, page.knobs[i].id, 53 + i * 16, 136, 34,
+                            true, false, tr.p[P_LFO_DEPTH] > 0.0f ? rowCols[i] : pal.border);
+            }
+            drawLfoGraph(canvas, pal, 150, 51, 84, 65, static_cast<uint8_t>(tr.p[P_LFO_SHAPE]),
+                         tr.p[P_LFO_DEPTH], tCol);
+            break;
+
+        case SYNTH_PAGE_FX:
+            // Two sends for this track, then the settings shared by all tracks
+            for (uint8_t i = 0; i < page.knobCount; ++i) {
+                drawKnobRow(canvas, pal, state, trIdx, page.knobs[i].id, (i < 2 ? 50 : 54) + i * 13, 150, 40,
+                            true, false, i < 2 ? tCol : rowCols[i]);
+            }
+            canvas.drawFastHLine(4, 76, SCREEN_W - 8, pal.border);
+            canvas.setTextColor(pal.muted);
+            canvas.drawString("THIS TRACK", 170, 56);
+            canvas.drawString("ALL TRACKS", 170, 92);
+            break;
+
+        case SYNTH_PAGE_FILTER:
+        default: {
+            const uint8_t type = static_cast<uint8_t>(tr.p[P_FILTER_TYPE]);
+            const bool fltActive = tr.filterOverride && (type != FLT_NONE);
+            canvas.setTextColor(pal.muted);
+            canvas.drawString("TYPE", 6, 54);
+            ui::drawBadge(canvas, pal, 40, 52, 36, 12,
+                          fltActive ? pal.amber : pal.card,
+                          fltActive ? pal.bg : pal.muted,
+                          tr.filterOverride ? FILTER_SHORT_NAMES[type] : "PTCH", 6);
+            drawKnobRow(canvas, pal, state, trIdx, P_CUTOFF, 75, 130, 22, tr.filterOverride, false,
+                        fltActive ? pal.cyan : pal.border);
+            drawKnobRow(canvas, pal, state, trIdx, P_RESONANCE, 96, 130, 22, tr.filterOverride, false,
+                        fltActive ? pal.coral : pal.border);
+            ui::drawFilterCurve(canvas, pal, 144, 51, 90, 65, static_cast<FilterType>(type),
+                                tr.p[P_CUTOFF], tr.p[P_RESONANCE], fltActive, tCol);
+            break;
         }
-        ui::drawLabeledParam(canvas, pal, 6, 75, 130, "CUT", cutVal,
-                             tr.cutoff, tr.filterOverride,
-                             fltActive ? pal.cyan : pal.border, false, 22, 32);
-
-        // Resonance slider
-        char resVal[10];
-        if (tr.filterOverride) {
-            snprintf(resVal, sizeof(resVal), "Q%.1f", resonanceNormToQ(tr.resonance));
-        } else {
-            snprintf(resVal, sizeof(resVal), "----");
-        }
-        ui::drawLabeledParam(canvas, pal, 6, 96, 130, "RES", resVal,
-                             tr.resonance, tr.filterOverride,
-                             fltActive ? pal.coral : pal.border, false, 22, 32);
-
-        // Tall OP-1 Filter Frequency-Response Curve
-        ui::drawFilterCurve(canvas, pal, 144, 51, 90, 65,
-                            tr.filterType, tr.cutoff, tr.resonance, fltActive, tCol);
-    } else {
-        // AMP ADSR Sub-Page: spacious A / D / S / R sliders (left) + Tall ADSR Graph (right)
-        char aVal[10], dVal[10], sVal[10], rVal[10];
-        if (tr.adsrOverride) {
-            formatEnvMs(envAttackNormToMs(tr.envAttack), aVal, sizeof(aVal));
-            formatEnvMs(envTimeNormToMs(tr.envDecay), dVal, sizeof(dVal));
-            snprintf(sVal, sizeof(sVal), "%d%%", static_cast<int>(tr.envSustain * 100.0f + 0.5f));
-            formatEnvMs(envTimeNormToMs(tr.envRelease), rVal, sizeof(rVal));
-        } else {
-            snprintf(aVal, sizeof(aVal), "----");
-            snprintf(dVal, sizeof(dVal), "----");
-            snprintf(sVal, sizeof(sVal), "----");
-            snprintf(rVal, sizeof(rVal), "----");
-        }
-
-        ui::drawLabeledParam(canvas, pal, 6, 53, 124, "A", aVal,
-                             tr.envAttack, tr.adsrOverride, pal.cyan,
-                             state.adsrStage == 0, 12, 30);
-        ui::drawLabeledParam(canvas, pal, 6, 69, 124, "D", dVal,
-                             tr.envDecay, tr.adsrOverride, pal.amber,
-                             state.adsrStage == 1, 12, 30);
-        ui::drawLabeledParam(canvas, pal, 6, 85, 124, "S", sVal,
-                             tr.envSustain, tr.adsrOverride, pal.mint,
-                             state.adsrStage == 2, 12, 30);
-        ui::drawLabeledParam(canvas, pal, 6, 101, 124, "R", rVal,
-                             tr.envRelease, tr.adsrOverride, pal.violet,
-                             state.adsrStage == 3, 12, 30);
-
-        ui::drawAdsrGraph(canvas, pal, 138, 51, 96, 65,
-                          tr.envAttack, tr.envDecay, tr.envSustain, tr.envRelease,
-                          tr.adsrOverride, tCol, static_cast<int8_t>(state.adsrStage));
     }
 }
 
