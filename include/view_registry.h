@@ -42,6 +42,9 @@ struct ViewDef {
 /** @brief Returns the Flash-resident `ViewDef` descriptor for `view` (clamped safely). */
 const ViewDef& getViewDef(ViewMode view);
 
+/** @brief The 4 help lines of the page on screen. */
+const char* const* getHelpLines(const DawState& state);
+
 namespace views {
 
 // Individual view entry points implemented under `src/views/view_*.cpp`

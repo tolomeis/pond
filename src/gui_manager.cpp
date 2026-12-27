@@ -212,8 +212,9 @@ void GuiManager::drawHelpOverlay(const DawState& state) {
     int y = 38;
     const int dy = 12;
     for (int i = 0; i < 4; ++i) {
-        if (vdef.helpLines[i] && vdef.helpLines[i][0] != '\0') {
-            _canvas.drawString(vdef.helpLines[i], 6, y);
+        const char* line = getHelpLines(state)[i];
+        if (line && line[0] != '\0') {
+            _canvas.drawString(line, 6, y);
         }
         y += dy;
     }

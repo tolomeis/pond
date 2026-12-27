@@ -167,7 +167,20 @@ void recordLiveNote(DawState& state, AudioEngine& audio, uint8_t track,
     uint8_t recPatIdx = (tel.playingPattern < NUM_PATTERNS) ? tel.playingPattern : 0;
     // If a hit late on step 15 rounds forward to step 0, mirror AudioEngine's bar-wrap
     // pattern rule so the downbeat lands in the incoming bar instead of the outgoing one.
-    if (roundNext && curStp == (NUM_STEPS - 1)) {
+    const bool nextBar = roundNext && curStp == (NUM_STEPS - 1);
+    if (state.editBank.playsSong()) {
+        uint8_t row = tel.songRow, repeat = tel.songRepeat;
+        if (nextBar) {
+            const int8_t queued = audio.queuedRow();
+            if (queued >= 0) row = static_cast<uint8_t>(queued);
+            else nextSongBar(state.editBank, row, repeat);
+        }
+        if (row < state.editBank.rowCount) {
+            recPatIdx = state.editBank.rows[row].pattern;
+            // Written so that this row plays back the pitch that was just played
+            if (track < NUM_MELODIC_TRACKS) midiNote = transposeNote(midiNote, -state.editBank.rows[row].transpose);
+        }
+    } else if (nextBar) {
         if (state.queuedPattern >= 0 && state.queuedPattern < NUM_PATTERNS) {
             recPatIdx = static_cast<uint8_t>(state.queuedPattern);
         } else if (!state.loopSinglePattern) {
@@ -382,7 +395,8 @@ void pushFullState(DawState& state, AudioEngine& audio) {
     audio.setBpm(state.bpm);
     audio.setSwing(state.swingPct);
     audio.setLoopSingle(state.loopSinglePattern);
-    audio.setQueuedPattern(static_cast<int8_t>(state.currentPlayPattern));
+    audio.setQueuedPattern(state.editBank.playsSong() ? -1 : static_cast<int8_t>(state.currentPlayPattern));
+    audio.setQueuedRow(-1);
     state.patternDirty = true;
     commitPatternIfDirty(state, audio);
 
@@ -512,6 +526,10 @@ void togglePatternEnabled(DawState& state, uint8_t idx) {
 
 void queuePattern(DawState& state, AudioEngine& audio, uint8_t idx) {
     if (idx >= NUM_PATTERNS) return;
+    if (state.editBank.playsSong()) {
+        showToast(state, "SONG PLAYS: L TO SWITCH", 1100);
+        return;
+    }
     if (state.queuedPattern == static_cast<int8_t>(idx)) {
         // Pressing queue on the already-queued slot cancels the pending jump
         state.queuedPattern = -1;
@@ -527,10 +545,88 @@ void queuePattern(DawState& state, AudioEngine& audio, uint8_t idx) {
     showToast(state, msg, 800);
 }
 
-void toggleLoopSingle(DawState& state, AudioEngine& audio) {
-    state.loopSinglePattern = !state.loopSinglePattern;
+const char* playModeName(const DawState& state) {
+    if (state.editBank.playsSong()) return "SONG";
+    return state.loopSinglePattern ? "LOOP 1" : "CYCLE";
+}
+
+void cyclePlayMode(DawState& state, AudioEngine& audio) {
+    PatternBank& bank = state.editBank;
+    if (bank.playsSong()) {
+        bank.songMode = false;
+        state.loopSinglePattern = false;
+    } else if (!state.loopSinglePattern) {
+        state.loopSinglePattern = true;
+    } else {
+        state.loopSinglePattern = false;
+        bank.songMode = bank.rowCount > 0;
+    }
+    state.patternDirty = true;
     audio.setLoopSingle(state.loopSinglePattern);
-    showToast(state, state.loopSinglePattern ? "MODE: LOOP 1" : "MODE: CYCLE", 800);
+    char msg[24];
+    snprintf(msg, sizeof(msg), "PLAYS: %s", playModeName(state));
+    showToast(state, msg, 800);
+}
+
+bool insertSongRow(DawState& state, AudioEngine& audio, uint8_t idx, SongRow row) {
+    PatternBank& bank = state.editBank;
+    if (bank.rowCount >= MAX_SONG_ROWS) {
+        showToast(state, "SONG FULL (32 ROWS)", 1000);
+        return false;
+    }
+    if (idx > bank.rowCount) idx = bank.rowCount;
+    for (int i = bank.rowCount; i > idx; --i) bank.rows[i] = bank.rows[i - 1];
+    bank.rows[idx] = row;
+    if (bank.rowCount++ == 0) {
+        bank.songMode = true;
+        state.loopSinglePattern = false;
+        audio.setLoopSingle(false);
+    } else if (audio.telemetry().playing && idx <= audio.telemetry().songRow && idx + 1 < bank.rowCount) {
+        audio.shiftSongRow(+1);
+    }
+    state.patternDirty = true;
+    state.dirty = true;
+    return true;
+}
+
+void deleteSongRow(DawState& state, AudioEngine& audio, uint8_t idx) {
+    PatternBank& bank = state.editBank;
+    if (idx >= bank.rowCount) return;
+    for (int i = idx; i + 1 < bank.rowCount; ++i) bank.rows[i] = bank.rows[i + 1];
+    bank.rows[--bank.rowCount] = SongRow{};
+    if (bank.rowCount == 0) bank.songMode = false;
+    if (audio.telemetry().playing && idx < audio.telemetry().songRow) audio.shiftSongRow(-1);
+    state.patternDirty = true;
+    state.dirty = true;
+}
+
+bool moveSongRow(DawState& state, uint8_t idx, int delta) {
+    PatternBank& bank = state.editBank;
+    const int to = idx + delta;
+    if (idx >= bank.rowCount || to < 0 || to >= bank.rowCount) return false;
+    const SongRow row = bank.rows[idx];
+    bank.rows[idx] = bank.rows[to];
+    bank.rows[to] = row;
+    state.patternDirty = true;
+    state.dirty = true;
+    return true;
+}
+
+void queueSongRow(DawState& state, AudioEngine& audio, uint8_t idx) {
+    PatternBank& bank = state.editBank;
+    if (idx >= bank.rowCount) return;
+    if (!bank.songMode) {
+        bank.songMode = true;
+        state.loopSinglePattern = false;
+        audio.setLoopSingle(false);
+        state.patternDirty = true;
+        commitPatternIfDirty(state, audio); // The engine drops queued rows outside song mode
+    }
+    const bool cancel = audio.queuedRow() == static_cast<int8_t>(idx);
+    audio.setQueuedRow(cancel ? -1 : static_cast<int8_t>(idx));
+    char msg[24];
+    snprintf(msg, sizeof(msg), cancel ? "QUEUE CANCELLED" : "FROM ROW %u", idx + 1U);
+    showToast(state, msg, 800);
 }
 
 void copyPattern(DawState& state, uint8_t idx) {

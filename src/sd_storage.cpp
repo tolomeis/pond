@@ -339,8 +339,11 @@ LoadResult loadProject(DawState& state, AudioEngine& audio, const char* name, ui
         }
         state.bpm = song.bpm;
         state.swingPct = song.swing;
-        state.loopSinglePattern = song.loopPattern >= 0;
-        state.currentPlayPattern = static_cast<uint8_t>(state.loopSinglePattern ? song.loopPattern : first);
+        const bool arranged = bank.playsSong();
+        state.loopSinglePattern = !arranged && song.loopPattern >= 0;
+        state.currentPlayPattern = arranged ? bank.rows[0].pattern
+                                 : static_cast<uint8_t>(state.loopSinglePattern ? song.loopPattern : first);
+        state.songCursor = state.songField = 0;
         state.currentEditPattern = state.currentPlayPattern;
         state.queuedPattern = -1;
         memcpy(state.songTitle, song.title, sizeof(state.songTitle));

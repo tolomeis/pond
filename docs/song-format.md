@@ -83,11 +83,28 @@ One line per track, with the parts in any order, separated by commas:
 
 Pond leaves this part off by default when loading, since it depends on the gear you own.
 
+## `[song]`
+
+The arrangement: `play` lines, in order, up to 32. Without this section Pond cycles through the patterns.
+
+```
+[song]
+play: 1 x4
+play: 2 x2 +5 mute lead drums
+end: loop
+```
+
+| Name | Value |
+| --- | --- |
+| `play` | Pattern number, then optionally `x1` to `x16` (repeats), `+24` to `-24` (semitones; drums are not transposed) and `mute` with one or more of `lead`, `bass`, `keys`, `drums` |
+| `end` | `loop` (default) or `stop` |
+| `enabled` | `no` keeps the arrangement in the file without playing it |
+
 ## `[pattern 1]` to `[pattern 8]`
 
 Each pattern has 16 steps. Missing steps are empty. Use `|` and extra spaces wherever they help you read.
 
-`play: no` makes the song skip the pattern.
+`play: no` skips the pattern when Pond cycles through them. An arrangement ignores it.
 
 **Notes**: `lead`, `bass` and `keys` have one item per step, separated by spaces.
 

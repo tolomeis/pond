@@ -406,6 +406,8 @@ struct AudioTelemetry {
     volatile uint32_t freeHeapBytes;       // Snapshot of remaining internal SRAM after AMY boot
     volatile uint8_t bootStage;            // Core 0 startup milestone (0..5)
     volatile uint8_t playingPattern;        // Pattern index currently playing (0..NUM_PATTERNS-1)
+    volatile uint8_t songRow;               // Arrangement row playing, or where the song will start
+    volatile uint8_t songRepeat;            // Repeats of that row already played
 };
 
 /** @brief Packs `(step, frac)` into a single 16-bit word for atomic cross-core reads. */
@@ -424,10 +426,46 @@ inline uint8_t telemetryStepFrac(const AudioTelemetry& t) {
 }
 
 
+static constexpr int MAX_SONG_ROWS = 32;
+static constexpr int MAX_SONG_REPEATS = 16;
+static constexpr int MAX_SONG_TRANSPOSE = 24;
+
+/** @brief One line of the arrangement. */
+struct SongRow {
+    uint8_t pattern = 0;
+    uint8_t repeats = 1;
+    int8_t transpose = 0; // Semitones, melodic tracks only
+    uint8_t mutes = 0;    // Bit per track silenced here, on top of the mixer's mutes
+};
+
 /** @brief Fixed 8-slot pattern bank (wrapped in a struct so it can be copied with `=` and indexed safely). */
 struct PatternBank {
     Pattern slots[NUM_PATTERNS];
+    // The arrangement lives next to its patterns, so the audio thread always sees a matching pair
+    SongRow rows[MAX_SONG_ROWS];
+    uint8_t rowCount = 0;
+    bool songMode = false;  // True = play `rows` in order instead of cycling through the patterns
+    bool songStops = false; // True = stop after the last row instead of starting over
+
+    bool playsSong() const { return songMode && rowCount > 0; }
 };
+
+/** @brief Moves `(row, repeat)` to the song's next bar. Returns false when the song ends there. */
+inline bool nextSongBar(const PatternBank& bank, uint8_t& row, uint8_t& repeat) {
+    if (row < bank.rowCount && ++repeat < bank.rows[row].repeats) return true;
+    repeat = 0;
+    if (++row < bank.rowCount) return true;
+    row = 0;
+    return !bank.songStops;
+}
+
+/** @brief `note` moved by `semitones`, staying in the MIDI range by whole octaves. */
+inline uint8_t transposeNote(uint8_t note, int semitones) {
+    int n = note + semitones;
+    while (n < 1) n += 12;
+    while (n > 127) n -= 12;
+    return static_cast<uint8_t>(n);
+}
 
 
 /** @brief Full UI, cursor, and editing state owned exclusively by Core 1. */
@@ -460,6 +498,9 @@ struct DawState {
     uint8_t drumStep = 0;               // Selected step column (0..15) in DRUM view
     uint8_t mixTrack = 0;               // Selected channel strip (0..3) in MIX view
     uint8_t bankCursor = 0;             // Selected pattern slot (0..7) in BANK view
+    bool bankSongPage = false;          // BANK shows the arrangement instead of the pattern grid
+    uint8_t songCursor = 0;             // Selected arrangement row (rowCount = the END line)
+    uint8_t songField = 0;              // Selected column: 0 pattern, 1 repeats, 2 transpose, 3.. track mutes
     SynthSubPage synthPage = SYNTH_PAGE_FILTER; // Active sub-page inside SYNTH (Osc / Filter / ADSR / LFO / FX)
     uint8_t synthRow = 2;               // SYNTH arrow cursor: 0 = track, 1 = engine, 2 = patch, 3.. = knobs of the page
     uint8_t lastEntryNote = 60;         // Last note entered in SEQ (reused by Enter toggle)
@@ -507,6 +548,13 @@ struct DawState {
     uint32_t toastUntilMs = 0;          // `millis()` timestamp when toast banner expires
     bool dirty = true;                  // Dirty flag: tells GuiManager a screen redraw is needed
 };
+
+inline void clearArrangement(DawState& s) {
+    for (SongRow& row : s.editBank.rows) row = SongRow{};
+    s.editBank.rowCount = 0;
+    s.editBank.songMode = s.editBank.songStops = false;
+    s.songCursor = s.songField = 0;
+}
 
 /**
  * @brief Initializes default tracks and loads the 8-bar intro.
@@ -679,6 +727,7 @@ inline void initDefaultDawState(DawState& s) {
     s.editBank.slots[7].melodic[0][12] = {66, 3, STEP_NONE};   // F#4
     s.editBank.slots[7].melodic[0][14] = {64, 4, STEP_ACCENT}; // E4 (resolves into P1!)
 
+    clearArrangement(s);
     s.currentEditPattern = 0;
     s.currentPlayPattern = 0;
     // Publish via the next ring slot: on "Load Demo" the current one may be being read by the audio thread

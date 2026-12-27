@@ -57,7 +57,7 @@ static const ViewDef kViews[VIEW_COUNT] = {
         {
             ", / ; .   : Select slot P1-P8 (or 1-8)",
             "ENT / e   : Edit slot / Enable-Skip",
-            "q / l     : Queue next bar / Loop-1",
+            "q / l / s : Queue / Play mode / Song",
             "c / v / BS: Copy / Paste / Clear slot"
         },
         false,
@@ -107,6 +107,18 @@ static const ViewDef kViews[VIEW_COUNT] = {
         views::menuOnDraw
     }
 };
+
+static const char* const kSongHelp[4] = {
+    "1-8 on END: Add row   BS:Delete d:Dup",
+    "Arrows: Move          [ ]: Change",
+    "Sh+up/down: Move row  ENT: Edit / Mute",
+    "q: From here  l: Play mode  s: Bank"
+};
+
+const char* const* getHelpLines(const DawState& state) {
+    if (state.view == VIEW_BANK && state.bankSongPage) return kSongHelp;
+    return getViewDef(state.view).helpLines;
+}
 
 const ViewDef& getViewDef(ViewMode view) {
     uint8_t idx = static_cast<uint8_t>(view);

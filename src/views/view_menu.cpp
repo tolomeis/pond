@@ -422,6 +422,7 @@ void onNewBlankSong(void* rawCtx) {
         st.editBank.slots[p] = Pattern{};
     }
     st.editBank.slots[0].enabled = true;
+    clearArrangement(st);
     st.currentEditPattern = 0;
     st.currentPlayPattern = 0;
     st.queuedPattern = -1;
@@ -488,7 +489,7 @@ static constexpr int kLoadVisibleRows = 4;
 
 constexpr uint8_t PART_ROWS = 3;
 const char* const PART_NAMES[PART_ROWS] = {"Sounds", "Patterns", "MIDI"};
-const char* const PART_HINTS[PART_ROWS] = {"engines, knobs, effects", "notes, tempo, title", "where tracks send notes"};
+const char* const PART_HINTS[PART_ROWS] = {"engines, knobs, effects", "notes, song, tempo", "where tracks send notes"};
 
 /** @brief Turns part `row` on or off, if `available` has it. */
 void togglePart(DawState& state, uint8_t row, uint8_t available) {

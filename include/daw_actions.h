@@ -98,8 +98,21 @@ void togglePatternEnabled(DawState& state, uint8_t idx);
 /** @brief Queues a pattern slot for next bar boundary (or cancels if already queued). */
 void queuePattern(DawState& state, AudioEngine& audio, uint8_t idx);
 
-/** @brief Toggles single-pattern loop lock (Cycle enabled slots <-> Loop-One). */
-void toggleLoopSingle(DawState& state, AudioEngine& audio);
+/** @brief What the sequencer plays: every enabled pattern in turn, one pattern, or the arrangement. */
+const char* playModeName(const DawState& state);
+
+/** @brief Steps through CYCLE, LOOP 1 and SONG (SONG only once the arrangement has a row). */
+void cyclePlayMode(DawState& state, AudioEngine& audio);
+
+/** @brief Copies `row` into the arrangement at `idx`. The first row ever added switches to SONG. */
+bool insertSongRow(DawState& state, AudioEngine& audio, uint8_t idx, SongRow row);
+void deleteSongRow(DawState& state, AudioEngine& audio, uint8_t idx);
+
+/** @brief Swaps row `idx` with the one above (-1) or below (+1). Returns false at the ends. */
+bool moveSongRow(DawState& state, uint8_t idx, int delta);
+
+/** @brief Plays the arrangement from row `idx`: at the next bar, or on the next Play. */
+void queueSongRow(DawState& state, AudioEngine& audio, uint8_t idx);
 
 /** @brief Copies pattern slot `idx` into `state.clipboard`. */
 void copyPattern(DawState& state, uint8_t idx);

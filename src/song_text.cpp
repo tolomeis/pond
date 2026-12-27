@@ -27,7 +27,7 @@ const char* const TRACK_KEYS[P_OSC1] = {
 const char* const ANALOG_KEYS[6] = {"shape", "width", "detune", "sub", "noise", "filter env"};
 const char* const ADDITIVE_KEYS[6] = {"bright", "even", "peak", "damp", "move", "speed"};
 const char* const EFFECT_KEYS[GLOBAL_PARAM_COUNT] = {"delay time", "delay feedback", "reverb size"};
-const char* const MELODIC_KEYS[NUM_MELODIC_TRACKS] = {"lead", "bass", "keys"};
+const char* const TRACK_WORDS[NUM_TRACKS] = {"lead", "bass", "keys", "drums"};
 
 bool same(const char* a, const char* b) {
     while (*a && *b) {
@@ -265,6 +265,27 @@ void writeNoteRow(Lines& out, const char* key, const MelodicStep* steps) {
     out.end();
 }
 
+void writeSong(Lines& out, const PatternBank& bank) {
+    if (!bank.rowCount) return;
+    out.end();
+    out.add("[song]");
+    out.end();
+    if (!bank.songMode) {
+        out.add("enabled: no");
+        out.end();
+    }
+    for (int i = 0; i < bank.rowCount && i < MAX_SONG_ROWS; ++i) {
+        const SongRow& row = bank.rows[i];
+        out.add("play: %u x%u", row.pattern + 1U, row.repeats);
+        if (row.transpose) out.add(" %+d", row.transpose);
+        if (row.mutes) out.add(" mute");
+        for (int t = 0; t < NUM_TRACKS; ++t) if ((row.mutes >> t) & 1U) out.add(" %s", TRACK_WORDS[t]);
+        out.end();
+    }
+    out.add("end: %s", bank.songStops ? "stop" : "loop");
+    out.end();
+}
+
 bool hasContent(const Pattern& pat) {
     for (const auto& row : pat.melodic) for (const MelodicStep& st : row) if (st.note) return true;
     for (uint8_t m : pat.drumMask) if (m) return true;
@@ -281,7 +302,7 @@ void writePattern(Lines& out, uint8_t p, const Pattern& pat, const DawState& sta
         out.add("play: no");
         out.end();
     }
-    for (int t = 0; t < NUM_MELODIC_TRACKS; ++t) writeNoteRow(out, MELODIC_KEYS[t], pat.melodic[t]);
+    for (int t = 0; t < NUM_MELODIC_TRACKS; ++t) writeNoteRow(out, TRACK_WORDS[t], pat.melodic[t]);
     for (int l = 0; l < NUM_DRUM_LANES; ++l) {
         bool any = false;
         for (int s = 0; s < NUM_STEPS; ++s) any |= ((pat.drumMask[s] >> l) & 1U) != 0;
@@ -358,6 +379,7 @@ bool write(const DawState& state, uint8_t parts, Sink sink, void* ctx) {
     }
     if (parts & PART_MIDI) writeMidi(out, state.midi);
     if (parts & PART_PATTERNS) {
+        writeSong(out, state.editBank);
         for (uint8_t p = 0; p < NUM_PATTERNS; ++p) writePattern(out, p, state.editBank.slots[p], state);
     }
     return out.ok;
@@ -442,6 +464,7 @@ void Parser::parseLine(char* line) {
         case SEC_EFFECTS: ok = parseEffects(key, value); break;
         case SEC_MIDI:    ok = parseMidi(key, value); break;
         case SEC_PATTERN: ok = parsePattern(key, value); break;
+        case SEC_SONG:    ok = parseSong(key, value); break;
         default: break;
     }
     if (!ok) ++_song.skipped;
@@ -457,6 +480,12 @@ bool Parser::parseSection(char* name) {
     if (same(name, "midi")) {
         _section = SEC_MIDI;
         _song.parts |= PART_MIDI;
+        return true;
+    }
+    if (same(name, "song")) {
+        _section = SEC_SONG;
+        _song.parts |= PART_PATTERNS;
+        if (_bank) _bank->songMode = true;
         return true;
     }
     const char* number = after(name, "track ");
@@ -570,6 +599,41 @@ bool Parser::parseMidi(char* key, char* value) {
     return ok;
 }
 
+bool Parser::parseSong(char* key, char* value) {
+    if (same(key, "enabled")) {
+        if (_bank) _bank->songMode = !same(value, "no");
+        return same(value, "yes") || same(value, "no");
+    }
+    if (same(key, "end")) {
+        if (_bank) _bank->songStops = same(value, "stop");
+        return same(value, "stop") || same(value, "loop");
+    }
+    if (!same(key, "play")) return false;
+
+    // "3 x4 +5 mute lead drums": the pattern, then anything else in any order
+    char* save = nullptr;
+    char* tok = strtok_r(value, " \t", &save);
+    long n = 0;
+    if (!tok || !parseInt(tok, 1, NUM_PATTERNS, n)) return false;
+    SongRow row;
+    row.pattern = static_cast<uint8_t>(n - 1);
+    bool ok = true, muting = false;
+    while ((tok = strtok_r(nullptr, " \t", &save)) != nullptr) {
+        int track = -1;
+        for (int t = 0; muting && t < NUM_TRACKS; ++t) if (same(TRACK_WORDS[t], tok)) track = t;
+        if (track >= 0) row.mutes |= static_cast<uint8_t>(1U << track);
+        else if (same(tok, "mute")) muting = true;
+        else if ((*tok == 'x' || *tok == 'X') && parseInt(tok + 1, 1, MAX_SONG_REPEATS, n)) row.repeats = static_cast<uint8_t>(n);
+        else if ((*tok == '+' || *tok == '-') && parseInt(tok, -MAX_SONG_TRANSPOSE, MAX_SONG_TRANSPOSE, n)) row.transpose = static_cast<int8_t>(n);
+        else ok = false;
+    }
+    if (_bank) {
+        if (_bank->rowCount >= MAX_SONG_ROWS) return false;
+        _bank->rows[_bank->rowCount++] = row;
+    }
+    return ok;
+}
+
 bool Parser::parsePattern(char* key, char* value) {
     Pattern scratch;
     Pattern& pat = _bank ? _bank->slots[_index] : scratch;
@@ -593,7 +657,7 @@ bool Parser::parsePattern(char* key, char* value) {
     }
 
     int melodic = -1;
-    for (int t = 0; t < NUM_MELODIC_TRACKS; ++t) if (same(MELODIC_KEYS[t], key)) melodic = t;
+    for (int t = 0; t < NUM_MELODIC_TRACKS; ++t) if (same(TRACK_WORDS[t], key)) melodic = t;
     MotionLane* lane = nullptr;
     MotionLane parsed;
     if (melodic < 0) {

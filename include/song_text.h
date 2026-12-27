@@ -58,7 +58,7 @@ public:
     void finish();
 
 private:
-    enum Section : uint8_t { SEC_HEADER, SEC_TRACK, SEC_EFFECTS, SEC_MIDI, SEC_PATTERN, SEC_UNKNOWN };
+    enum Section : uint8_t { SEC_HEADER, SEC_TRACK, SEC_EFFECTS, SEC_MIDI, SEC_PATTERN, SEC_SONG, SEC_UNKNOWN };
     void parseLine(char* line);
     bool parseSection(char* name);
     bool parseHeader(char* key, char* value);
@@ -66,6 +66,7 @@ private:
     bool parseEffects(char* key, char* value);
     bool parseMidi(char* key, char* value);
     bool parsePattern(char* key, char* value);
+    bool parseSong(char* key, char* value);
 
     Song& _song;
     PatternBank* _bank;

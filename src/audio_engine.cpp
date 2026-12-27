@@ -1018,25 +1018,9 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
             }
             break;
         }
-        case CMD_TRANSPORT_STOP: {
-            // Hard stop: always stops playback, rewinds playhead to step 0, and silences all seq notes
-            bool wasPlaying = _playing;
-            _playing = false;
-            _telemetry.playing = false;
-            _currentStep = 0;
-            _sampleAccum = 0.0;
-            _midiClockAccum = 0.0;
-            _telemetry.stepPos = packStepPos(0, 0);
-            memset(_recSkipMelodic, 0, sizeof(_recSkipMelodic));
-            memset(_recSkipDrum, 0, sizeof(_recSkipDrum));
-            if (wasPlaying && (_midiOutFlags.load(std::memory_order_relaxed) & MIDI_FLAG_CLOCK_OUT)) {
-                pushMidiOut(1, 0xFC); // MIDI Stop
-            }
-            for (uint8_t t = 0; t < NUM_MELODIC_TRACKS; ++t) {
-                releaseSeqNote(t);
-            }
+        case CMD_TRANSPORT_STOP:
+            hardStop();
             break;
-        }
         case CMD_SET_TRACK_MUTE: {
             if (cmd.paramA < NUM_TRACKS) {
                 _tracks[cmd.paramA].muted = (cmd.paramB != 0);
@@ -1238,12 +1222,62 @@ double AudioEngine::stepDurationSamples(uint8_t step) const {
     return base * ratio;
 }
 
+void AudioEngine::hardStop() {
+    const bool wasPlaying = _playing;
+    _playing = false;
+    _telemetry.playing = false;
+    _currentStep = 0;
+    _sampleAccum = 0.0;
+    _midiClockAccum = 0.0;
+    _telemetry.stepPos = packStepPos(0, 0);
+    _songRow = _songRepeat = 0;
+    _telemetry.songRow = _telemetry.songRepeat = 0;
+    memset(_recSkipMelodic, 0, sizeof(_recSkipMelodic));
+    memset(_recSkipDrum, 0, sizeof(_recSkipDrum));
+    if (wasPlaying && (_midiOutFlags.load(std::memory_order_relaxed) & MIDI_FLAG_CLOCK_OUT)) {
+        pushMidiOut(1, 0xFC); // MIDI Stop
+    }
+    for (uint8_t t = 0; t < NUM_MELODIC_TRACKS; ++t) {
+        releaseSeqNote(t);
+    }
+}
+
+bool AudioEngine::advanceSong(const PatternBank& bank, bool advance) {
+    const int8_t queued = _queuedRow.exchange(-1, std::memory_order_acq_rel);
+    if (queued >= 0 && queued < bank.rowCount) {
+        _songRow = static_cast<uint8_t>(queued);
+        _songRepeat = 0;
+    } else if (!_inSong || !advance) {
+        _songRepeat = 0; // Song mode was just switched on, or Play was pressed: begin the row again
+    } else if (!nextSongBar(bank, _songRow, _songRepeat)) {
+        return false;
+    }
+    if (_songRow >= bank.rowCount) _songRow = 0;
+    const SongRow& row = bank.rows[_songRow];
+    _inSong = true;
+    _currentPlayPattern = row.pattern % NUM_PATTERNS;
+    _barTranspose = row.transpose;
+    _barMutes = row.mutes;
+    _telemetry.songRow = _songRow;
+    _telemetry.songRepeat = _songRepeat;
+    _telemetry.playingPattern = _currentPlayPattern;
+    return true;
+}
+
 void AudioEngine::advancePattern(bool advance, bool loop) {
     const PatternBank* patBank = _patternBankPtr.load(std::memory_order_acquire);
     if (!patBank) return;
 
     // Atomically read and clear the queued pattern in one step (no race window if Core 1 writes in between!)
     const int8_t queuedPattern = _queuedPattern.exchange(-1, std::memory_order_acq_rel);
+    if (patBank->playsSong()) {
+        if (!advanceSong(*patBank, advance)) hardStop();
+        return;
+    }
+    _inSong = false;
+    _barTranspose = 0;
+    _barMutes = 0;
+    _queuedRow.store(-1, std::memory_order_relaxed);
     if (queuedPattern >= 0 && queuedPattern < NUM_PATTERNS) {
         // Explicit >= 0 check: 0 is a valid pattern (P1), while -1 means "nothing queued"
         _currentPlayPattern = static_cast<uint8_t>(queuedPattern);
@@ -1288,7 +1322,7 @@ void AudioEngine::triggerStep(uint8_t step) {
             _seqSlideFromPrev[t] = false;
             continue;
         }
-        if (_tracks[t].muted) {
+        if (_tracks[t].muted || ((_barMutes >> t) & 1U)) {
             _seqSlideFromPrev[t] = false;
             continue;
         }
@@ -1298,6 +1332,7 @@ void AudioEngine::triggerStep(uint8_t step) {
             _seqSlideFromPrev[t] = false;
             continue; // Rest step (let any prior note finish its own gate naturally)
         }
+        const uint8_t note = transposeNote(st.note, _barTranspose);
 
         bool accent   = (st.flags & STEP_ACCENT) != 0;
         bool slideOut = (st.flags & STEP_SLIDE) != 0;
@@ -1327,18 +1362,18 @@ void AudioEngine::triggerStep(uint8_t step) {
             // Trigger the new note on AMY (track mix level is applied in `busHook()`)
             amy_event e = amy_default_event();
             e.synth = synthCh;
-            e.midi_note = st.note;
+            e.midi_note = note;
             e.velocity = accent ? 0.92f : 0.62f;
             amy_add_event(&e);
 
             if (voices == 1) {
-                _monoLastNote[t] = static_cast<int8_t>(st.note);
+                _monoLastNote[t] = static_cast<int8_t>(note);
             }
 
             // Legato overlap on POLYPHONIC tracks (voices > 1): fire new note FIRST, then release prev.
             // On 1-voice tracks (T2 BASS), AMY steals the single voice automatically; sending a
             // trailing note-off for `prevNote` would kill the newly triggered gliding bass note!
-            if (glideIn && voices > 1 && prevNote >= 0 && prevNote != static_cast<int8_t>(st.note)) {
+            if (glideIn && voices > 1 && prevNote >= 0 && prevNote != static_cast<int8_t>(note)) {
                 amy_event off = amy_default_event();
                 off.synth = synthCh;
                 off.midi_note = static_cast<uint8_t>(prevNote);
@@ -1352,9 +1387,9 @@ void AudioEngine::triggerStep(uint8_t step) {
         if (midiOutSeq) {
             uint8_t mch = midiChannelForTrack(t);
             pushMidiOut(3, static_cast<uint8_t>(0x90U | mch),
-                        static_cast<uint8_t>(st.note & 0x7F),
+                        static_cast<uint8_t>(note & 0x7F),
                         accent ? 117 : 80, midiPortsForTrack(t));
-            if (glideIn && prevNote >= 0 && prevNote != static_cast<int8_t>(st.note)) {
+            if (glideIn && prevNote >= 0 && prevNote != static_cast<int8_t>(note)) {
                 pushMidiOut(3, static_cast<uint8_t>(0x80U | mch),
                             static_cast<uint8_t>(prevNote & 0x7F), 0, midiPortsForTrack(t));
             }
@@ -1363,7 +1398,7 @@ void AudioEngine::triggerStep(uint8_t step) {
         // Schedule note-off countdown in samples:
         //   - `slideOut`: 105% of step length so this note is still active when the next step arrives
         //   - Gate 1..4: 24%, 48%, 72%, or 96% of step length
-        _seqActiveNote[t] = static_cast<int8_t>(st.note);
+        _seqActiveNote[t] = static_cast<int8_t>(note);
         _seqSlideFromPrev[t] = slideOut;
         float gateFrac = slideOut ? 1.05f : (0.24f * static_cast<float>(st.gate < 1 ? 1 : (st.gate > 4 ? 4 : st.gate)));
         _seqGateRemain[t] = static_cast<int32_t>(stepSamples * gateFrac);
@@ -1375,7 +1410,7 @@ void AudioEngine::triggerStep(uint8_t step) {
     // -------------------------------------------------------------------------
     uint8_t drumSkipMask = _recSkipDrum[step];
     _recSkipDrum[step] = 0;
-    if (!_tracks[DRUM_TRACK].muted) {
+    if (!_tracks[DRUM_TRACK].muted && !((_barMutes >> DRUM_TRACK) & 1U)) {
         uint8_t hits = static_cast<uint8_t>(pat->drumMask[step] & ~drumSkipMask);
         uint8_t accs = pat->drumAccent[step];
         if (hits != 0) {
@@ -1420,6 +1455,11 @@ void AudioEngine::triggerStep(uint8_t step) {
  * can never suffer a torn read across a step boundary.
  */
 void AudioEngine::advanceSequencer(uint32_t samplesRendered) {
+    if (const int8_t shift = _songRowShift.exchange(0, std::memory_order_acq_rel)) {
+        const int row = _songRow + shift;
+        _songRow = static_cast<uint8_t>(row < 0 ? 0 : (row >= MAX_SONG_ROWS ? MAX_SONG_ROWS - 1 : row));
+        _telemetry.songRow = _songRow;
+    }
     if (!_playing) return;
 
     // 1. Count down melodic note gates and send note-off as soon as a gate expires
@@ -1450,6 +1490,7 @@ void AudioEngine::advanceSequencer(uint32_t samplesRendered) {
         _sampleAccum -= curLen;
         _currentStep = (_currentStep + 1) % NUM_STEPS;
         if (!_currentStep) advancePattern(true, _loopSingle.load(std::memory_order_relaxed)); // advance at bar wrap (step 0)
+        if (!_playing) return; // The song ended
         triggerStep(_currentStep);
         curLen = stepDurationSamples(_currentStep);
     }

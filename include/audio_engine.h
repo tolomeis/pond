@@ -103,6 +103,13 @@ public:
     /** @brief Returns the currently pending queued pattern on Core 0 (-1 if none). */
     int8_t queuedPattern() const { return _queuedPattern.load(std::memory_order_relaxed); }
 
+    /** @brief Jumps to an arrangement row at the next bar, or starts there if stopped (-1 to cancel). */
+    void setQueuedRow(int8_t row) { _queuedRow.store(row, std::memory_order_release); }
+    int8_t queuedRow() const { return _queuedRow.load(std::memory_order_relaxed); }
+
+    /** @brief Keeps the playhead on its row after rows were added (+1) or removed (-1) above it. */
+    void shiftSongRow(int8_t delta) { _songRowShift.fetch_add(delta, std::memory_order_acq_rel); }
+
     /** @brief Sets single-pattern loop lock (true = repeat current slot, false = cycle enabled slots). */
     void setLoopSingle(bool loop);
 
@@ -236,6 +243,10 @@ private:
 
     /** @brief Advances to the next pattern in the bank, if enabled. */
     void advancePattern(bool advance, bool loop);
+    /** @brief Picks the arrangement's next bar. Returns false when the song is over. */
+    bool advanceSong(const PatternBank& bank, bool advance);
+    /** @brief Stops the sequencer, rewinds to the start and releases its notes. */
+    void hardStop();
     /** @brief Sends note-off to AMY for whichever sequencer note is currently held on melodic `track`. */
     void releaseSeqNote(uint8_t track);
 
@@ -294,6 +305,13 @@ private:
     std::atomic<int8_t> _queuedPattern{-1};                   ///< next pattern in queue (-1 if none; no `const` so exchange/store work)
     std::atomic<bool> _loopSingle{false};                     ///< true = repeat current pattern, false = cycle enabled slots
     uint8_t _currentPlayPattern = 0;                          ///< Index of the pattern currently playing (0..NUM_PATTERNS-1).
+    std::atomic<int8_t> _queuedRow{-1};    ///< Arrangement row to jump to at the next bar (-1 if none)
+    std::atomic<int8_t> _songRowShift{0};  ///< Rows added or removed above the playhead, not yet applied
+    uint8_t _songRow = 0;                  ///< Arrangement row playing now
+    uint8_t _songRepeat = 0;               ///< Repeats of that row already played
+    bool _inSong = false;                  ///< The current bar came from the arrangement
+    int8_t _barTranspose = 0;              ///< Transpose and mutes of the current bar
+    uint8_t _barMutes = 0;
 
     // Modulation: `_eff` is what is really sounding (knob value, replaced by motion, moved by the LFO)
     float _eff[NUM_TRACKS][TRACK_PARAM_COUNT] = {};
