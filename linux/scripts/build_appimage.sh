@@ -27,8 +27,8 @@ if SDL_LIB="$(ldd "${BUILD_DIR}/pond-desktop" | awk '/libSDL2-2\.0\.so/ {print $
 fi
 
 # App icon (reuses Pond's pixel-art splash if available, else creates a tiny placeholder)
-if [[ -f "${ROOT_DIR}/docs/screenshots/00_splash.png" ]]; then
-    cp "${ROOT_DIR}/docs/screenshots/00_splash.png" "${APPDIR}/pond.png"
+if [[ -f "${ROOT_DIR}/docs/images/splash.png" ]]; then
+    cp "${ROOT_DIR}/docs/images/splash.png" "${APPDIR}/pond.png"
 else
     # Minimal 1x1 PNG fallback
     printf '\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82' > "${APPDIR}/pond.png"

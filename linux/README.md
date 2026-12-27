@@ -21,7 +21,8 @@ cmake --build linux/build -j$(nproc)
 
 ### Useful Environment Variables
 - `POND_SCALE=4` — Integer pixel zoom factor (default `3` → `720×405` window for `240×135`).
-- `POND_PROJECTS_DIR=./my_songs` — Override where `.pnd` project files are saved (defaults to `~/.local/share/pond`, 100% binary-compatible with Cardputer ADV's `/pond/*.pnd`!).
+- `POND_PROJECTS_DIR=./my_songs` — Override where `.pnd` project files are saved (defaults to `~/.local/share/pond`). The files are the same as on the Cardputer.
+- `POND_SETTINGS_FILE=./pond.settings` — Override where settings are kept (defaults to `~/.config/pond.settings`).
 
 ## 3. Package as Portable AppImage
 

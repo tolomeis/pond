@@ -163,3 +163,19 @@ target_link_libraries(pond-desktop PRIVATE
     dl
     m
 )
+
+# -----------------------------------------------------------------------------
+# 4. Pictures for the docs (built only by linux/scripts/make_images.sh)
+# -----------------------------------------------------------------------------
+add_executable(pond-images EXCLUDE_FROM_ALL
+    ${POND_SHARED_SOURCES}
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/make_images.cpp"
+)
+target_include_directories(pond-images PRIVATE
+    "${POND_ROOT}/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+target_compile_definitions(pond-images PRIVATE POND_PLATFORM_LINUX=1)
+target_compile_options(pond-images PRIVATE -O2)
+target_link_libraries(pond-images PRIVATE amy pthread dl m)
