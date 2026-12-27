@@ -1,0 +1,114 @@
+# Pond song format (version 3)
+
+A `.pnd` file is plain text (UTF-8). You can read it, edit it in any text editor, compare two versions with `git diff`, or write a program that makes one.
+
+```
+pond 3
+title: Night Drive
+author: simone
+license: CC BY 4.0
+bpm: 124
+swing: 58%
+
+[track 1]
+engine: analog
+patch: 3             # A03 PWM Pad
+volume: 80%
+cutoff: 52%          # 1.1k
+
+[midi]
+track 1: both, channel 3, serial
+
+[pattern 1]
+lead: C4   .    E4!  .    | G4/3 .    .    .    | C4~  E4   .    .    | .    .    .    .
+bd: x...|x...|x...|x..x
+```
+
+## Rules
+
+- The first line is `pond` and the format version.
+- After it, each line is `name: value`, a `[section]`, or empty. Capital letters don't matter in names.
+- `#` at the start of a line or after a space begins a comment. In `title`, `author` and `license` it is ordinary text.
+- Every section is optional. A file can hold only sounds, only patterns, only MIDI, or any mix of them.
+- Anything missing keeps its default value.
+- **Skip what you don't know.** Ignore unknown names, values and sections and load the rest, so that older readers can open newer files. Pond tells the user how many lines it skipped.
+- Lines are at most 254 bytes and files at most 64 KB.
+
+## First lines
+
+| Name | Value |
+| --- | --- |
+| `title`, `author`, `license` | Free text, up to 31, 23 and 23 bytes |
+| `bpm` | 40 to 240 |
+| `swing` | 50% (straight) to 75% |
+| `loop` | Pattern to repeat alone, 1 to 8. Without it, all enabled patterns play in turn |
+
+## `[track 1]` to `[track 4]`
+
+Tracks 1 to 3 (lead, bass, keys) play notes. Track 4 is always `drums`.
+
+Write `engine` first and `patch` second: each one resets the knobs to the sound it selects.
+
+| Name | Value |
+| --- | --- |
+| `engine` | `juno`, `dx7`, `piano`, `analog`, `additive`, `drums` |
+| `patch` | 1 to 128 (`juno`, `dx7`), 1 to 3 (`piano`), 1 to 8 (`analog`, `additive`) |
+| `muted` | `yes` or `no` |
+| `volume` | Percent |
+| `cutoff`, `resonance`, `filter` | Percent, percent, and `OFF`, `LP12`, `BPF`, `HPF`, `LP24`, `NTCH` or `PHSR` |
+| `attack`, `decay`, `sustain`, `release` | Percent |
+| `lfo rate`, `lfo shape` | One of Pond's labels, such as `1BAR` and `SIN` |
+| `lfo depth` | Percent |
+| `lfo target` | Name of the knob it moves, such as `cutoff` |
+| `delay`, `reverb` | How much of the track goes to each effect, in percent |
+
+`analog` also has `shape`, `width`, `detune`, `sub`, `noise` and `filter env`. `additive` also has `bright`, `even`, `peak`, `damp`, `move` and `speed`. All are percents.
+
+A percent is the position of the knob, from 0% to 100%. Pond adds what it means (`# 1.1k`) as a comment.
+
+If no filter line is present, the patch keeps its own filter. The same goes for the four envelope lines.
+
+## `[effects]`
+
+`delay time` (a label, such as `1/8D`), `delay feedback` (percent) and `reverb size` (percent), shared by all tracks.
+
+## `[midi]`
+
+One line per track, with the parts in any order, separated by commas:
+
+- where it plays: `internal` (Pond's sound), `external` (MIDI only) or `both`
+- `channel` 1 to 16
+- port: `serial`, `usb` or `serial+usb`
+- `program` 1 to 128, sent when the song is loaded (optional)
+
+Pond leaves this part off by default when loading, since it depends on the gear you own.
+
+## `[pattern 1]` to `[pattern 8]`
+
+Each pattern has 16 steps. Missing steps are empty. Use `|` and extra spaces wherever they help you read.
+
+`play: no` makes the song skip the pattern.
+
+**Notes**: `lead`, `bass` and `keys` have one item per step, separated by spaces.
+
+| Item | Meaning |
+| --- | --- |
+| `.` | Rest |
+| `C4`, `F#3`, `Eb2` | Note (`C4` is MIDI note 60) |
+| `/1` to `/4` | Length in quarters of a step. Without it, `/2` |
+| `!` | Accent |
+| `~` | Slide |
+
+They combine in that order: `F#3/4!~`.
+
+**Drums**: one character per step. `x` is a hit, `X` an accented hit, `.` nothing. The lines are `bd` bass drum, `sd` snare, `cp` clap, `ch` closed hat, `oh` open hat, `lt` low tom, `cb` cowbell and `ma` maracas.
+
+**Knob movements**: `motion <track> <knob>`, up to four lines per pattern. Each step is a percent without the `%` sign, or `.` to leave the knob alone.
+
+```
+motion 1 cutoff: 20 35.4 50 80 | . . . . | . . . . | . . . .
+```
+
+## For programmers
+
+`src/song_text.cpp` is the reference reader and writer. It has no dependency on the screen, the SD card or the audio code, uses no heap, and reads the file in pieces of any size.

@@ -39,6 +39,7 @@
 #include "status_led.h"
 #include "boot_splash.h"
 #include "sd_storage.h"
+#include "settings.h"
 
 namespace {
 
@@ -84,6 +85,7 @@ void setup() {
 
     // Load default 4 tracks (Juno Lead, Juno Bass, DX7 Keys, 808 Drums) + demo groove
     pond::initDefaultDawState(gDaw);
+    pond::settings::load(gDaw);
 
     // Pixel-art splash screen (65-byte Flash bitmap, 0 bytes RAM) shown immediately at power-on
     M5Cardputer.Display.setRotation(1);
@@ -151,6 +153,7 @@ void loop() {
     }
 
     pond::updateStatusLed(gDaw, gAudio.telemetry());
+    pond::settings::update(gDaw, gAudio.telemetry());
 
     // Yield 1 FreeRTOS tick (~1 ms) to keep Core 1 IDLE watchdog happy -> ~1 kHz effective poll rate
     vTaskDelay(1);

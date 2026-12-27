@@ -14,6 +14,7 @@
 #include "midi_manager.h"
 #include "platform_hal.h"
 #include "sd_storage.h"
+#include "settings.h"
 
 #include <chrono>
 #include <csignal>
@@ -61,6 +62,7 @@ int main(int argc, char** argv) {
 
     // 1. Load default 4 tracks + 8-bar Time Vortex demo groove
     pond::initDefaultDawState(gDaw);
+    pond::settings::load(gDaw);
 
     // 2. Initialize LVGL 9 + SDL2 display, backing PondCanvas, input, and POSIX project dir
     bool guiOk = gGui.begin();
@@ -123,6 +125,7 @@ int main(int argc, char** argv) {
     while (!gSignalQuit && !pond::platform::linuxShouldQuit()) {
         gInput.update(gDaw, gAudio);
         gMidi.update(gDaw, gAudio);
+        pond::settings::update(gDaw, gAudio.telemetry());
         if (pond::platform::linuxShouldQuit()) break;
 
         if (gGui.renderIfNeeded(gDaw, gAudio.telemetry())) {

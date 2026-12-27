@@ -1,6 +1,6 @@
 /**
  * @file sd_storage.cpp
- * @brief Versioned binary `.pnd` project Save/Load/List implementation (ESP32 `SD.h` & Linux POSIX).
+ * @brief Text `.pnd` project Save/Load/List implementation (ESP32 `SD.h` & Linux POSIX).
  */
 
 #include "sd_storage.h"
@@ -31,11 +31,7 @@ static constexpr int SD_SPI_MISO_PIN = 39;
 static constexpr int SD_SPI_MOSI_PIN = 14;
 static constexpr int SD_SPI_CS_PIN   = 12;
 
-// `.pnd` layout: "POND", u16 version, then chunks of [4-byte tag][u16 length][payload], little endian.
-// Readers skip unknown tags and unknown parameter ids, and default anything missing, so features can
-// add data without breaking old songs. The last chunk is a CRC-32 of everything before it.
-static constexpr uint16_t FORMAT_VERSION = 2; // Version 1 (raw struct dump) is no longer readable
-static constexpr size_t MAX_CHUNK = 320;
+static constexpr size_t MAX_FILE_BYTES = 64 * 1024; // A full song is ~6 KB; don't chew on huge files
 
 bool gSdReady = false;
 #ifndef POND_PLATFORM_LINUX
@@ -178,7 +174,6 @@ public:
     bool open(const char* path, bool write) { _f = fopen(path, write ? "wb" : "rb"); return _f != nullptr; }
     size_t read(void* out, size_t n) { return fread(out, 1, n, _f); }
     size_t write(const void* data, size_t n) { return fwrite(data, 1, n, _f); }
-    bool rewind() { return fseek(_f, 0, SEEK_SET) == 0; }
     bool sync() { return fflush(_f) == 0 && fsync(fileno(_f)) == 0; }
     bool close() {
         const bool ok = !_f || fclose(_f) == 0;
@@ -191,7 +186,6 @@ private:
     bool open(const char* path, bool write) { _f = SD.open(path, write ? FILE_WRITE : FILE_READ); return static_cast<bool>(_f); }
     size_t read(void* out, size_t n) { return _f.read(static_cast<uint8_t*>(out), n); }
     size_t write(const void* data, size_t n) { return _f.write(static_cast<const uint8_t*>(data), n); }
-    bool rewind() { return _f.seek(0); }
     bool sync() { _f.flush(); return true; }
     bool close() { if (_f) _f.close(); return true; }
 private:
@@ -208,261 +202,58 @@ uint32_t crc32(uint32_t crc, const uint8_t* data, size_t n) {
     return ~crc;
 }
 
-/** @brief Builds one chunk at a time in a stack buffer and appends it to the file. */
-class ChunkWriter {
-public:
-    explicit ChunkWriter(ProjFile& f) : _f(f) {}
-    void raw(const void* data, size_t n) {
-        _crc = crc32(_crc, static_cast<const uint8_t*>(data), n);
-        ok = ok && _f.write(data, n) == n;
-    }
-    void begin(const char* tag) { memcpy(_buf, tag, 4); _len = 6; }
-    void u8(uint8_t v) {
-        if (_len < sizeof(_buf)) _buf[_len++] = v;
-        else ok = false;
-    }
-    void u16(uint16_t v) { u8(static_cast<uint8_t>(v)); u8(static_cast<uint8_t>(v >> 8)); }
-    void param(uint8_t id, float v) {
-        u8(id);
-        u16(paramDef(id).options ? static_cast<uint16_t>(v) : static_cast<uint16_t>(v * 65535.0f + 0.5f));
-    }
-    void end() {
-        const size_t n = _len - 6;
-        _buf[4] = static_cast<uint8_t>(n);
-        _buf[5] = static_cast<uint8_t>(n >> 8);
-        raw(_buf, _len);
-    }
-    uint32_t crc() const { return _crc; }
-    bool ok = true;
-
-private:
-    ProjFile& _f;
-    uint32_t _crc = 0;
-    size_t _len = 0;
-    uint8_t _buf[MAX_CHUNK + 6];
-};
-
-/** @brief Reads a chunk payload; missing trailing fields yield the given default. */
-struct ChunkReader {
-    const uint8_t* data;
-    size_t len;
-    size_t pos = 0;
-    uint8_t u8(uint8_t def = 0) { return (pos < len) ? data[pos++] : def; }
-    uint16_t u16(uint16_t def = 0) {
-        if (pos + 2 > len) { pos = len; return def; }
-        const uint16_t v = static_cast<uint16_t>(data[pos] | (data[pos + 1] << 8));
-        pos += 2;
-        return v;
-    }
-    bool more() const { return pos < len; }
-};
-
-/** @brief Song settings parsed off-line, so a bad file never leaves a half-loaded song. */
-struct LoadedSong {
-    TrackConfig tracks[NUM_TRACKS];
-    float globals[GLOBAL_PARAM_COUNT];
-    uint16_t bpm = 120;
-    uint8_t swing = 50;
-    uint8_t loopSingle = 0;
-    uint8_t editPattern = 0;
-    uint8_t playPattern = 0;
-};
-
-float decodeParam(uint8_t id, uint16_t raw) {
-    return clampParam(id, paramDef(id).options ? static_cast<float>(raw) : static_cast<float>(raw) / 65535.0f);
-}
-
-void sanitizeStep(MelodicStep& st) {
-    if (st.note > 127) st.note = 0;
-    if (st.gate < 1 || st.gate > 4) st.gate = 2;
-    st.flags &= (STEP_ACCENT | STEP_SLIDE);
-}
-
-void parseTrack(ChunkReader r, LoadedSong& song) {
-    const uint8_t t = r.u8(0xFF);
-    if (t >= NUM_TRACKS) return;
-    TrackConfig tr = song.tracks[t];
-    const uint8_t engine = r.u8();
-    if (t != DRUM_TRACK && engine < ENGINE_DRUMS) tr.engine = static_cast<EngineType>(engine);
-    tr.patchIdx = r.u8();
-    const uint8_t flags = r.u8();
-    tr.muted = (flags & 1U) != 0;
-    tr.filterOverride = (flags & 2U) != 0;
-    tr.adsrOverride = (flags & 4U) != 0;
-    while (r.more()) {
-        const uint8_t id = r.u8();
-        const uint16_t raw = r.u16();
-        if (isTrackParam(id)) tr.p[id] = decodeParam(id, raw);
-    }
-    song.tracks[t] = tr;
-}
-
-void parsePattern(ChunkReader r, PatternBank& bank) {
-    const uint8_t idx = r.u8(0xFF);
-    if (idx >= NUM_PATTERNS) return;
-    Pattern pat;
-    pat.enabled = r.u8() != 0;
-    const uint8_t steps = r.u8();
-    const uint8_t melodic = r.u8();
-    for (uint8_t t = 0; t < melodic; ++t) {
-        for (uint8_t s = 0; s < steps; ++s) {
-            MelodicStep st;
-            st.note = r.u8();
-            st.gate = r.u8();
-            st.flags = r.u8();
-            sanitizeStep(st);
-            if (t < NUM_MELODIC_TRACKS && s < NUM_STEPS) pat.melodic[t][s] = st;
-        }
-    }
-    for (uint8_t s = 0; s < steps; ++s) {
-        const uint8_t mask = r.u8();
-        const uint8_t accent = r.u8();
-        if (s < NUM_STEPS) {
-            pat.drumMask[s] = mask;
-            pat.drumAccent[s] = accent;
-        }
-    }
-    const uint8_t lanes = r.u8();
-    for (uint8_t l = 0; l < lanes; ++l) {
-        MotionLane lane;
-        lane.track = r.u8();
-        lane.param = r.u8();
-        for (uint8_t s = 0; s < steps; ++s) {
-            const uint8_t v = r.u8(MOTION_EMPTY);
-            if (s < NUM_STEPS) lane.val[s] = v;
-        }
-        const bool known = lane.track < NUM_TRACKS && isTrackParam(lane.param) && (paramDef(lane.param).flags & PF_MOD);
-        if (known && l < MAX_MOTION_LANES) pat.motion[l] = lane;
-    }
-    bank.slots[idx] = pat;
-}
-
-bool readChunks(ProjFile& f, LoadedSong& song, PatternBank& bank) {
-    uint8_t buf[MAX_CHUNK];
+/** @brief Output file plus a checksum of what went into it. */
+struct FileSink {
+    ProjFile file;
     uint32_t crc = 0;
-    if (!f.rewind() || f.read(buf, 6) != 6) return false;
-    crc = crc32(crc, buf, 6);
-    while (true) {
-        uint8_t head[6];
-        if (f.read(head, 6) != 6) return false; // Truncated: no CRC chunk found
-        size_t left = static_cast<size_t>(head[4] | (head[5] << 8));
-        if (memcmp(head, "CRC ", 4) == 0) {
-            if (left != 4 || f.read(buf, 4) != 4) return false;
-            const uint32_t want = static_cast<uint32_t>(buf[0]) | (static_cast<uint32_t>(buf[1]) << 8) |
-                                  (static_cast<uint32_t>(buf[2]) << 16) | (static_cast<uint32_t>(buf[3]) << 24);
-            return want == crc;
-        }
-        crc = crc32(crc, head, 6);
-        const bool tooBig = left > sizeof(buf); // Only a newer Pond writes these: checksum and skip
-        const size_t len = left;
-        while (left > 0) {
-            const size_t n = (left < sizeof(buf)) ? left : sizeof(buf);
-            if (f.read(buf, n) != n) return false;
-            crc = crc32(crc, buf, n);
-            left -= n;
-        }
-        if (tooBig) continue;
-
-        ChunkReader r{buf, len};
-        if (memcmp(head, "SONG", 4) == 0) {
-            song.bpm = r.u16(120);
-            song.swing = r.u8(50);
-            song.loopSingle = r.u8();
-            song.editPattern = r.u8();
-            song.playPattern = r.u8();
-        } else if (memcmp(head, "TRAK", 4) == 0) {
-            parseTrack(r, song);
-        } else if (memcmp(head, "GLOB", 4) == 0) {
-            while (r.more()) {
-                const uint8_t id = r.u8();
-                const uint16_t raw = r.u16();
-                if (isGlobalParam(id)) song.globals[id - P_GLOBAL_FIRST] = decodeParam(id, raw);
-            }
-        } else if (memcmp(head, "PATT", 4) == 0) {
-            parsePattern(r, bank);
-        }
+    static bool write(void* ctx, const char* text, size_t len) {
+        auto* self = static_cast<FileSink*>(ctx);
+        self->crc = crc32(self->crc, reinterpret_cast<const uint8_t*>(text), len);
+        return self->file.write(text, len) == len;
     }
-}
+};
 
-bool writeProject(const DawState& state, const char* path) {
-    ProjFile f;
-    if (!f.open(path, true)) {
+bool writeProject(const DawState& state, const char* path, uint8_t parts) {
+    FileSink sink;
+    if (!sink.file.open(path, true)) {
 #ifndef POND_PLATFORM_LINUX
         gSdReady = false; // Card probably removed: remount on the next attempt
 #endif
         return false;
     }
-    ChunkWriter w(f);
-    const uint8_t header[6] = {'P', 'O', 'N', 'D', FORMAT_VERSION & 0xFF, FORMAT_VERSION >> 8};
-    w.raw(header, sizeof(header));
+    const bool written = songtext::write(state, parts, FileSink::write, &sink);
+    const bool synced = sink.file.sync();
+    if (!sink.file.close() || !synced || !written) return false;
 
-    w.begin("SONG");
-    w.u16(state.bpm);
-    w.u8(state.swingPct);
-    w.u8(state.loopSinglePattern ? 1 : 0);
-    w.u8(state.currentEditPattern);
-    w.u8(state.currentPlayPattern);
-    w.end();
+    // SD cards can fail silently: read it back before replacing the previous version
+    ProjFile check;
+    if (!check.open(path, false)) return false;
+    uint8_t buf[128];
+    uint32_t crc = 0;
+    for (size_t n; (n = check.read(buf, sizeof(buf))) > 0;) crc = crc32(crc, buf, n);
+    return crc == sink.crc;
+}
 
-    w.begin("GLOB");
-    for (int i = 0; i < GLOBAL_PARAM_COUNT; ++i) {
-        w.param(static_cast<uint8_t>(P_GLOBAL_FIRST + i), state.globals[i]);
+/** @brief Reads a file into `song`, and its patterns into `bank` if given. */
+LoadResult readProject(const char* path, songtext::Song& song, PatternBank* bank) {
+    ProjFile f;
+    if (!f.open(path, false)) return LOAD_NO_FILE;
+    songtext::Parser parser(song, bank);
+    char buf[128];
+    size_t total = 0;
+    for (size_t n; (n = f.read(buf, sizeof(buf))) > 0;) {
+        if (total == 0 && n >= 6 && memcmp(buf, "POND", 4) == 0 && buf[5] == 0) return LOAD_OLD_FORMAT;
+        total += n;
+        if (total > MAX_FILE_BYTES) return LOAD_NOT_SONG;
+        parser.feed(buf, n);
     }
-    w.end();
-
-    for (uint8_t t = 0; t < NUM_TRACKS; ++t) {
-        const TrackConfig& tr = state.tracks[t];
-        w.begin("TRAK");
-        w.u8(t);
-        w.u8(tr.engine);
-        w.u8(tr.patchIdx);
-        w.u8(static_cast<uint8_t>((tr.muted ? 1 : 0) | (tr.filterOverride ? 2 : 0) | (tr.adsrOverride ? 4 : 0)));
-        for (uint8_t id = 0; id < TRACK_PARAM_COUNT; ++id) w.param(id, tr.p[id]);
-        w.end();
-    }
-
-    for (uint8_t p = 0; p < NUM_PATTERNS; ++p) {
-        const Pattern& pat = state.editBank.slots[p];
-        w.begin("PATT");
-        w.u8(p);
-        w.u8(pat.enabled ? 1 : 0);
-        w.u8(NUM_STEPS);
-        w.u8(NUM_MELODIC_TRACKS);
-        for (const auto& track : pat.melodic) {
-            for (const MelodicStep& st : track) {
-                w.u8(st.note);
-                w.u8(st.gate);
-                w.u8(st.flags);
-            }
-        }
-        for (int s = 0; s < NUM_STEPS; ++s) {
-            w.u8(pat.drumMask[s]);
-            w.u8(pat.drumAccent[s]);
-        }
-        uint8_t lanes = 0;
-        for (const MotionLane& lane : pat.motion) lanes += lane.used() ? 1 : 0;
-        w.u8(lanes);
-        for (const MotionLane& lane : pat.motion) {
-            if (!lane.used()) continue;
-            w.u8(lane.track);
-            w.u8(lane.param);
-            for (uint8_t v : lane.val) w.u8(v);
-        }
-        w.end();
-    }
-
-    const uint32_t crc = w.crc();
-    w.begin("CRC ");
-    w.u16(static_cast<uint16_t>(crc));
-    w.u16(static_cast<uint16_t>(crc >> 16));
-    w.end();
-    const bool synced = f.sync();
-    return f.close() && synced && w.ok;
+    parser.finish();
+    return (song.version > 0 && song.parts) ? LOAD_OK : LOAD_NOT_SONG;
 }
 
 } // namespace
 
-bool saveProject(const DawState& state, const char* name) {
+bool saveProject(const DawState& state, const char* name, uint8_t parts) {
     if (!gSdReady && !initSd()) return false;
 
 #ifdef POND_PLATFORM_LINUX
@@ -476,13 +267,13 @@ bool saveProject(const DawState& state, const char* name) {
     char tmpPath[sizeof(path) + 8];
     snprintf(tmpPath, sizeof(tmpPath), "%s.tmp", path);
 #ifdef POND_PLATFORM_LINUX
-    if (!writeProject(state, tmpPath) || rename(tmpPath, path) != 0) {
+    if (!writeProject(state, tmpPath, parts) || rename(tmpPath, path) != 0) {
         unlink(tmpPath);
         return false;
     }
     return true;
 #else
-    if (!writeProject(state, tmpPath)) {
+    if (!writeProject(state, tmpPath, parts)) {
         SD.remove(tmpPath);
         return false;
     }
@@ -492,51 +283,88 @@ bool saveProject(const DawState& state, const char* name) {
 #endif
 }
 
-bool loadProject(DawState& state, AudioEngine& audio, const char* name) {
-    if (!gSdReady && !initSd()) return false;
+LoadResult inspectProject(const char* name, SongInfo& info) {
+    memset(&info, 0, sizeof(info));
+    if (!gSdReady && !initSd()) return LOAD_NO_FILE;
+#ifdef POND_PLATFORM_LINUX
+    char path[600];
+#else
+    char path[48];
+#endif
+    if (!buildProjectPath(name, path, sizeof(path))) return LOAD_NO_FILE;
+    songtext::Song song;
+    const LoadResult result = readProject(path, song, nullptr);
+    memcpy(info.title, song.title, sizeof(info.title));
+    memcpy(info.author, song.author, sizeof(info.author));
+    info.parts = song.parts;
+    info.skipped = song.skipped;
+    return result;
+}
 
+LoadResult loadProject(DawState& state, AudioEngine& audio, const char* name, uint8_t parts) {
+    if (!gSdReady && !initSd()) return LOAD_NO_FILE;
 #ifdef POND_PLATFORM_LINUX
     char path[600];
 #else
     char path[48];
 #endif
     char cleanName[MAX_PROJ_NAME];
-    if (!buildProjectPath(name, path, sizeof(path), cleanName, sizeof(cleanName))) return false;
+    if (!buildProjectPath(name, path, sizeof(path), cleanName, sizeof(cleanName))) return LOAD_NO_FILE;
 
-    ProjFile f;
-    uint8_t header[6];
-    if (!f.open(path, false) || f.read(header, 6) != 6 || memcmp(header, "POND", 4) != 0) return false;
-    const uint16_t version = static_cast<uint16_t>(header[4] | (header[5] << 8));
-
-    LoadedSong song;
-    song.tracks[DRUM_TRACK] = TrackConfig(ENGINE_DRUMS, 0, paramDef(P_VOLUME).def);
-    for (int i = 0; i < GLOBAL_PARAM_COUNT; ++i) {
-        song.globals[i] = paramDef(static_cast<uint8_t>(P_GLOBAL_FIRST + i)).def;
-    }
+    songtext::Song song;
     // Parse into the ring slot the audio thread is not using, sparing a 2 KB buffer
     PatternBank& bank = state.patterns[(state.patternIdx + 1U) % DawState::AUDIO_BANK_SLOTS];
     bank = PatternBank{};
-    const bool ok = version >= FORMAT_VERSION && readChunks(f, song, bank);
-    f.close();
-    if (!ok) return false;
+    const LoadResult result = readProject(path, song, &bank);
+    if (result != LOAD_OK) return result;
+    parts &= song.parts;
+    if (!parts) return LOAD_NOT_SONG;
 
-    state.editBank = bank;
-    bool anyEnabled = false;
-    for (const Pattern& pat : state.editBank.slots) anyEnabled |= pat.enabled;
-    if (!anyEnabled) state.editBank.slots[0].enabled = true;
-
-    for (int t = 0; t < NUM_TRACKS; ++t) state.tracks[t] = song.tracks[t];
-    memcpy(state.globals, song.globals, sizeof(state.globals));
-    state.bpm = (song.bpm < 40) ? 40 : (song.bpm > 240 ? 240 : song.bpm);
-    state.swingPct = (song.swing < 50) ? 50 : (song.swing > 75 ? 75 : song.swing);
-    state.loopSinglePattern = (song.loopSingle != 0);
-    state.currentEditPattern = (song.editPattern < NUM_PATTERNS) ? song.editPattern : 0;
-    state.currentPlayPattern = (song.playPattern < NUM_PATTERNS) ? song.playPattern : 0;
-    state.queuedPattern = -1;
-    snprintf(state.projectName, sizeof(state.projectName), "%s", cleanName);
+    if (parts & songtext::PART_PATTERNS) {
+        state.editBank = bank;
+        int first = -1;
+        for (int p = NUM_PATTERNS - 1; p >= 0; --p) if (bank.slots[p].enabled) first = p;
+        if (first < 0) {
+            first = 0;
+            state.editBank.slots[0].enabled = true;
+        }
+        if (!(parts & songtext::PART_SOUNDS)) {
+            // The current sounds stay: drop recorded moves of knobs that another engine had there
+            for (Pattern& pat : state.editBank.slots) {
+                for (MotionLane& lane : pat.motion) {
+                    if (lane.used() && (paramDef(lane.param).flags & PF_OSC) &&
+                        song.tracks[lane.track].engine != state.tracks[lane.track].engine) lane = MotionLane{};
+                }
+            }
+        }
+        state.bpm = song.bpm;
+        state.swingPct = song.swing;
+        state.loopSinglePattern = song.loopPattern >= 0;
+        state.currentPlayPattern = static_cast<uint8_t>(state.loopSinglePattern ? song.loopPattern : first);
+        state.currentEditPattern = state.currentPlayPattern;
+        state.queuedPattern = -1;
+        memcpy(state.songTitle, song.title, sizeof(state.songTitle));
+        memcpy(state.songAuthor, song.author, sizeof(state.songAuthor));
+        memcpy(state.songLicense, song.license, sizeof(state.songLicense));
+        snprintf(state.projectName, sizeof(state.projectName), "%s", cleanName);
+    }
+    if (parts & songtext::PART_SOUNDS) {
+        for (int t = 0; t < NUM_TRACKS; ++t) state.tracks[t] = song.tracks[t];
+        memcpy(state.globals, song.globals, sizeof(state.globals));
+    }
+    if (parts & songtext::PART_MIDI) {
+        for (int t = 0; t < NUM_TRACKS; ++t) {
+            state.midi.trackRoute[t] = song.midi.trackRoute[t];
+            state.midi.trackOutCh[t] = song.midi.trackOutCh[t];
+            state.midi.trackPorts[t] = song.midi.trackPorts[t];
+            state.midi.trackProgram[t] = song.midi.trackProgram[t];
+            if (song.midi.trackProgram[t] >= 0) state.midi.pcSendMask |= static_cast<uint8_t>(1U << t);
+        }
+        audio.setMidiTrackMap(packMidiTrackMap(state.midi));
+    }
 
     actions::pushFullState(state, audio);
-    return true;
+    return LOAD_OK;
 }
 
 int listProjects(char outNames[][MAX_PROJ_NAME], int maxCount) {

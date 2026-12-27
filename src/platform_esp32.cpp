@@ -11,6 +11,7 @@
 
 #include <Arduino.h>
 #include <M5Cardputer.h>
+#include <Preferences.h>
 #include <ctype.h>
 #include <memory>
 #include <string.h>
@@ -56,6 +57,29 @@ void presentStrips(PondCanvas& canvas, int topH, int bottomY) {
     canvas.pushSprite(&M5Cardputer.Display, 0, 0);
     M5Cardputer.Display.clearClipRect();
     M5Cardputer.Display.endWrite();
+}
+
+size_t readSettings(void* out, size_t size) {
+    Preferences prefs;
+    if (!prefs.begin("pond", true)) return 0; // Nothing saved yet
+    const size_t stored = prefs.getBytesLength("settings");
+    size_t n = 0;
+    if (stored > 0 && stored <= 256) {
+        uint8_t buf[256];
+        n = prefs.getBytes("settings", buf, stored);
+        if (n > size) n = size;
+        memcpy(out, buf, n);
+    }
+    prefs.end();
+    return n;
+}
+
+bool writeSettings(const void* data, size_t size) {
+    Preferences prefs;
+    if (!prefs.begin("pond", false)) return false;
+    const bool ok = prefs.putBytes("settings", data, size) == size;
+    prefs.end();
+    return ok;
 }
 
 void initInput() {

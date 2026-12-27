@@ -99,8 +99,8 @@ static const ViewDef kViews[VIEW_COUNT] = {
         {
             "; / .     : Scroll Menu / File list",
             ", / / ENT : Adjust setting / Open",
-            "Save      : Type name + ENT (ESC:Bk)",
-            "Load      : ENT Load / 2xDEL Delete"
+            "Save / Load: ;/. row  ,// on-off",
+            "Load list : ENT Open / 2xDEL Delete"
         },
         true,
         views::menuOnInput,

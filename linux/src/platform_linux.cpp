@@ -244,6 +244,40 @@ void presentStrips(PondCanvas& canvas, int topH, int bottomY) {
     lv_refr_now(gDisp);
 }
 
+namespace {
+bool settingsPath(char* out, size_t size) {
+    const char* file = getenv("POND_SETTINGS_FILE");
+    const char* config = getenv("XDG_CONFIG_HOME");
+    const char* home = getenv("HOME");
+    int n = -1;
+    if (file && file[0]) {
+        n = snprintf(out, size, "%s", file);
+    } else if (config && config[0]) {
+        n = snprintf(out, size, "%s/pond.settings", config);
+    } else if (home && home[0]) {
+        n = snprintf(out, size, "%s/.config/pond.settings", home);
+    }
+    return n > 0 && static_cast<size_t>(n) < size;
+}
+} // namespace
+
+size_t readSettings(void* out, size_t size) {
+    char path[600];
+    FILE* f = settingsPath(path, sizeof(path)) ? fopen(path, "rb") : nullptr;
+    if (!f) return 0;
+    const size_t n = fread(out, 1, size, f);
+    fclose(f);
+    return n;
+}
+
+bool writeSettings(const void* data, size_t size) {
+    char path[600];
+    FILE* f = settingsPath(path, sizeof(path)) ? fopen(path, "wb") : nullptr;
+    if (!f) return false;
+    const bool ok = fwrite(data, 1, size, f) == size;
+    return fclose(f) == 0 && ok;
+}
+
 void initInput() {
     // SDL2 keyboard state is initialized automatically by `lv_sdl_window_create()`
 }

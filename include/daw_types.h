@@ -36,6 +36,9 @@ static constexpr int GROVE_MIDI_RX_PIN = 1;   // Cardputer ADV Grove Port A G1 (
 static constexpr int GROVE_MIDI_TX_PIN = 2;   // Cardputer ADV Grove Port A G2 (Yellow -> Unit MIDI RXD / MIDI OUT + SAM2695)
 static constexpr uint32_t MIDI_BAUD_RATE = 31250; // Standard MIDI 1.0 UART baud rate
 static constexpr uint8_t NUM_PATTERNS = 8;
+static constexpr int SONG_TITLE_LEN = 32;     // Text sizes include the final NUL
+static constexpr int SONG_AUTHOR_LEN = 24;
+static constexpr int SONG_LICENSE_LEN = 24;
 /**
  * @brief GM MIDI note numbers for each of the 8 drum lanes in AMY's built-in
  *        808 drum kit (patch 258 loaded on AMY synth channel 10).
@@ -173,7 +176,7 @@ struct MidiConfig {
     int16_t trackProgram[NUM_TRACKS]     = {-1, -1, -1, -1}; ///< Optional GM Program (-1=OFF, 0..127)
 
     // One-shot TX requests serviced by MidiManager::update()
-    int8_t pcSendTrack      = -1;            ///< Track index (0..3) queued to transmit Program Change, or -1
+    uint8_t pcSendMask      = 0;             ///< Bit per track queued to transmit its Program Change
     bool testNoteReq        = false;         ///< One-shot request from MIDI Setup to fire a C4 TX test note
     bool panicReq           = false;         ///< One-shot request from MIDI Setup to send CC 123 on all 16 ch
     uint32_t lastRxMs       = 0;             ///< `nowMs()` timestamp of most recent MIDI IN activity
@@ -443,6 +446,11 @@ struct DawState {
     uint8_t uiTheme = 0;                // Active UiThemeId (0=OP-1, 1=FIELD, 2=AMBER, 3=SAGE, 4=NEON)
     uint8_t ledMode = LED_ALL;          // Active LedMode of the RGB LED
     MidiConfig midi;                    // Grove UART MIDI routing, clock, CC, and live activity monitor
+    char songTitle[SONG_TITLE_LEN] = "Time Vortex"; // Shown to others; the file name is `projectName`
+    char songAuthor[SONG_AUTHOR_LEN] = {0};         // Kept from a loaded song, so remixes credit it
+    char songLicense[SONG_LICENSE_LEN] = {0};
+    char userName[SONG_AUTHOR_LEN] = {0};           // Author of new songs (a setting)
+    uint8_t saveParts = 0x03;                       // `songtext::Part` mask last used to save (sounds + patterns)
     char projectName[20] = "timevortex"; // Active project stem (saved as `/pond/<name>.pnd`)
 
     // Per-view cursor positions

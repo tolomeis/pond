@@ -3,8 +3,10 @@
  * @brief `VIEW_MENU`: General Settings, SD Card Project Save/Load browser, and System Diagnostics.
  *
  * Uses Pond's zero-heap `ui::drawMenuList()` / `ui::handleMenuInput()` widget for the main
- * settings menu, plus two lightweight inline overlays:
+ * settings menu, plus lightweight inline overlays:
  *   - `MENU_MODE_SAVE_NAME`: Full QWERTY filename entry (sets `state.textInputActive = true`)
+ *   - `MENU_MODE_USER_NAME`: Same editor for the author name written into new songs
+ *   - `MENU_MODE_LOAD_PARTS`: What the chosen file contains, and which parts of it to load
  *   - `MENU_MODE_LOAD_LIST`: Scrollable `/pond/*.pnd` SD project browser with safe 2-step delete
  */
 
@@ -26,7 +28,9 @@ namespace {
 enum MenuMode : uint8_t {
     MENU_MODE_MAIN = 0,
     MENU_MODE_SAVE_NAME,
+    MENU_MODE_USER_NAME,
     MENU_MODE_LOAD_LIST,
+    MENU_MODE_LOAD_PARTS,
     MENU_MODE_MIDI,
     MENU_MODE_MIDI_TRACKS
 };
@@ -44,8 +48,14 @@ ui::MenuState gMidiTrackMenu = {0, 0};
 uint8_t gMidiEditTrack = 0;
 
 // Save-As filename editor state
-char gNameBuf[storage::MAX_PROJ_NAME] = {0};
+char gNameBuf[SONG_AUTHOR_LEN] = {0};
+static_assert(sizeof(gNameBuf) >= storage::MAX_PROJ_NAME, "also holds file names");
 size_t gNameLen = 0;
+
+// Parts of a song to save or load (`songtext::Part` mask) and the row being edited
+uint8_t gParts = 0;
+uint8_t gPartRow = 0;
+storage::SongInfo gInfo;
 
 // Load browser file list state
 char gProjList[storage::MAX_PROJ_LIST][storage::MAX_PROJ_NAME];
@@ -73,7 +83,18 @@ void onOpenSave(void* rawCtx) {
     }
     snprintf(gNameBuf, sizeof(gNameBuf), "%s", ctx->state->projectName);
     gNameLen = strlen(gNameBuf);
+    gParts = ctx->state->saveParts;
+    gPartRow = 0;
     gMode = MENU_MODE_SAVE_NAME;
+    ctx->state->textInputActive = true;
+    ctx->state->dirty = true;
+}
+
+void onOpenUserName(void* rawCtx) {
+    auto* ctx = static_cast<MenuContext*>(rawCtx);
+    snprintf(gNameBuf, sizeof(gNameBuf), "%s", ctx->state->userName);
+    gNameLen = strlen(gNameBuf);
+    gMode = MENU_MODE_USER_NAME;
     ctx->state->textInputActive = true;
     ctx->state->dirty = true;
 }
@@ -198,7 +219,7 @@ void setTrkGmProg(void* rawCtx, int32_t v) {
     } else {
         if (v > 128) v = 128;
         ctx->state->midi.trackProgram[gMidiEditTrack] = static_cast<int16_t>(v - 1);
-        ctx->state->midi.pcSendTrack = static_cast<int8_t>(gMidiEditTrack);
+        ctx->state->midi.pcSendMask |= static_cast<uint8_t>(1U << gMidiEditTrack);
         char msg[24];
         snprintf(msg, sizeof(msg), "T%u GM PROG %ld", gMidiEditTrack + 1U, static_cast<long>(v));
         actions::showToast(*ctx->state, msg, 700);
@@ -387,6 +408,13 @@ void setBrightPct(void* rawCtx, int32_t v) {
     ctx->state->dirty = true;
 }
 
+/** @brief Song details that must not carry over from the previous song. */
+void startNewSong(DawState& st, const char* title) {
+    snprintf(st.songTitle, sizeof(st.songTitle), "%s", title);
+    snprintf(st.songAuthor, sizeof(st.songAuthor), "%s", st.userName);
+    st.songLicense[0] = '\0';
+}
+
 void onNewBlankSong(void* rawCtx) {
     auto* ctx = static_cast<MenuContext*>(rawCtx);
     DawState& st = *ctx->state;
@@ -409,6 +437,7 @@ void onNewBlankSong(void* rawCtx) {
     }
     st.resetGlobals();
     snprintf(st.projectName, sizeof(st.projectName), "untitled");
+    startNewSong(st, "");
     actions::pushFullState(st, *ctx->audio);
     actions::showToast(st, "NEW BLANK SONG", 900);
 }
@@ -425,6 +454,7 @@ void onReloadDemo(void* rawCtx) {
     st.loopSinglePattern = false;
     initDefaultDawState(st);
     snprintf(st.projectName, sizeof(st.projectName), "timevortex");
+    startNewSong(st, "Time Vortex");
     actions::pushFullState(st, *ctx->audio);
     actions::showToast(st, "DEMO LOADED", 900);
 }
@@ -443,6 +473,7 @@ static const ui::MenuItem kMenuItems[] = {
     {"Swing",         ui::MENU_INT,   50,  75,  2, nullptr,     "%",     getSwingVal,    setSwingVal,    nullptr},
     {"Brightness",    ui::MENU_FLOAT, 20, 100, 10, nullptr,     "%",     getBrightPct,   setBrightPct,   nullptr},
     {"LED",           ui::MENU_ENUM,   0,   LED_MODE_COUNT - 1, 1, LED_LABELS, nullptr, getLedMode, setLedMode, nullptr},
+    {"Your Name",     ui::MENU_ACTION, 0,   0,  0, nullptr,     nullptr, nullptr,        nullptr,        onOpenUserName},
     {"New Blank",     ui::MENU_ACTION, 0,   0,  0, nullptr,     nullptr, nullptr,        nullptr,        onNewBlankSong},
     {"Load Demo",     ui::MENU_ACTION, 0,   0,  0, nullptr,     nullptr, nullptr,        nullptr,        onReloadDemo},
     {"Mount SD Card", ui::MENU_ACTION, 0,   0,  0, nullptr,     nullptr, nullptr,        nullptr,        onMountSd},
@@ -455,6 +486,57 @@ static constexpr int kLoadVisibleRows = 4;
 // Sub-mode Input Handlers
 // =============================================================================
 
+constexpr uint8_t PART_ROWS = 3;
+const char* const PART_NAMES[PART_ROWS] = {"Sounds", "Patterns", "MIDI"};
+const char* const PART_HINTS[PART_ROWS] = {"engines, knobs, effects", "notes, tempo, title", "where tracks send notes"};
+
+/** @brief Turns part `row` on or off, if `available` has it. */
+void togglePart(DawState& state, uint8_t row, uint8_t available) {
+    const uint8_t bit = static_cast<uint8_t>(1U << row);
+    if (!(available & bit)) return;
+    gParts ^= bit;
+    state.dirty = true;
+}
+
+/** @brief Edits `gNameBuf`. File names are lowercase without spaces, people's names are free. */
+void handleTyping(DawState& state, const InputFrame& in, size_t maxLen, bool fileName) {
+    if (in.backspace && gNameLen > 0) {
+        gNameBuf[--gNameLen] = '\0';
+        state.dirty = true;
+    }
+    char ch = (in.space && (fileName || gNameLen > 0)) ? (fileName ? '_' : ' ') : '\0';
+    for (int c = 33; in.noMod && !ch && c < 127; ++c) {
+        if (!in.keyPressed(static_cast<char>(c))) continue;
+        char k = static_cast<char>(c);
+        if (in.shift && k == '-') k = '_';
+        if (in.shift && !fileName) k = static_cast<char>(toupper(static_cast<unsigned char>(k)));
+        if (isalnum(static_cast<unsigned char>(k)) || k == '-' || k == '_') ch = k;
+    }
+    if (ch && gNameLen + 1 < maxLen) {
+        gNameBuf[gNameLen++] = ch;
+        gNameBuf[gNameLen] = '\0';
+        state.dirty = true;
+    }
+}
+
+void handleUserNameInput(DawState& state, const InputFrame& in) {
+    if (in.esc || in.enter) {
+        gMode = MENU_MODE_MAIN;
+        state.textInputActive = false;
+        state.dirty = true;
+        if (!in.enter) return;
+        while (gNameLen > 0 && gNameBuf[gNameLen - 1] == ' ') gNameBuf[--gNameLen] = '\0';
+        // The open song is yours too, unless someone else's name is on it
+        if (strcmp(state.songAuthor, state.userName) == 0) {
+            snprintf(state.songAuthor, sizeof(state.songAuthor), "%s", gNameBuf);
+        }
+        snprintf(state.userName, sizeof(state.userName), "%s", gNameBuf);
+        actions::showToast(state, gNameLen ? "NAME SET" : "NO NAME", 800);
+        return;
+    }
+    handleTyping(state, in, SONG_AUTHOR_LEN, false);
+}
+
 void handleSaveNameInput(DawState& state, const InputFrame& in) {
     if (in.esc) {
         gMode = MENU_MODE_MAIN;
@@ -463,52 +545,78 @@ void handleSaveNameInput(DawState& state, const InputFrame& in) {
         return;
     }
 
-    if (in.backspace && gNameLen > 0) {
-        gNameBuf[--gNameLen] = '\0';
-        state.dirty = true;
-    }
-
     if (in.enter) {
         char clean[storage::MAX_PROJ_NAME];
         if (!storage::sanitizeProjectName(gNameBuf, clean, sizeof(clean))) {
             actions::showToast(state, "ENTER A NAME", 800);
             return;
         }
-        bool ok = storage::saveProject(state, clean);
+        if (!gParts) {
+            actions::showToast(state, "CHOOSE WHAT TO SAVE", 900);
+            return;
+        }
+        // Saving under a new name makes it a new song, titled like its file
+        char oldTitle[SONG_TITLE_LEN];
+        memcpy(oldTitle, state.songTitle, sizeof(oldTitle));
+        if (!state.songTitle[0] || strcmp(clean, state.projectName) != 0) {
+            snprintf(state.songTitle, sizeof(state.songTitle), "%s", clean);
+        }
+        const bool ok = storage::saveProject(state, clean, gParts);
         gMode = MENU_MODE_MAIN;
         state.textInputActive = false;
         if (ok) {
-            snprintf(state.projectName, sizeof(state.projectName), "%s", clean);
+            state.saveParts = gParts;
             char msg[32];
             snprintf(msg, sizeof(msg), "SAVED: %s", clean);
             actions::showToast(state, msg, 1100);
         } else {
             actions::showToast(state, "SD SAVE FAILED", 1200);
         }
+        // A file with only sounds is not the song: the next save must not suggest replacing it
+        if (ok && (gParts & songtext::PART_PATTERNS)) snprintf(state.projectName, sizeof(state.projectName), "%s", clean);
+        else memcpy(state.songTitle, oldTitle, sizeof(state.songTitle));
         return;
     }
 
-    // Space inserts underscore; plain printable chars [a-z0-9_-] append to filename
-    if (in.space && gNameLen + 1 < storage::MAX_PROJ_NAME) {
-        gNameBuf[gNameLen++] = '_';
-        gNameBuf[gNameLen] = '\0';
-        state.dirty = true;
+    if (in.navUp && gPartRow > 0) --gPartRow;
+    if (in.navDown && gPartRow < PART_ROWS) ++gPartRow;
+    if (in.navUp || in.navDown) state.dirty = true;
+    if (gPartRow > 0) {
+        if (in.navLeft || in.navRight || in.space) togglePart(state, static_cast<uint8_t>(gPartRow - 1), songtext::PART_ALL);
+        return;
     }
+    handleTyping(state, in, storage::MAX_PROJ_NAME, true);
+}
 
-    if (in.noMod) {
-        for (int c = 32; c < 127; ++c) {
-            if (!in.keyPressed(static_cast<char>(c))) continue;
-            char ch = static_cast<char>(c);
-            if (in.shift && ch == '-') ch = '_';
-            if ((isalnum(static_cast<unsigned char>(ch)) || ch == '-' || ch == '_') &&
-                gNameLen + 1 < storage::MAX_PROJ_NAME) {
-                gNameBuf[gNameLen++] = static_cast<char>(tolower(static_cast<unsigned char>(ch)));
-                gNameBuf[gNameLen] = '\0';
-                state.dirty = true;
-                break;
-            }
-        }
+const char* loadErrorText(storage::LoadResult result) {
+    switch (result) {
+        case storage::LOAD_OLD_FORMAT: return "OLD POND FORMAT";
+        case storage::LOAD_NOT_SONG:   return "NOT A POND SONG";
+        default:                       return "LOAD FAILED";
     }
+}
+
+void handleLoadPartsInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
+    if (in.esc || in.backspace) {
+        gMode = MENU_MODE_LOAD_LIST;
+        state.dirty = true;
+        return;
+    }
+    if (in.navUp && gPartRow > 0) --gPartRow;
+    if (in.navDown && gPartRow + 1 < PART_ROWS) ++gPartRow;
+    if (in.navUp || in.navDown) state.dirty = true;
+    if (in.navLeft || in.navRight) togglePart(state, gPartRow, gInfo.parts);
+    if (!in.enter) return;
+    if (!gParts) {
+        actions::showToast(state, "CHOOSE WHAT TO LOAD", 900);
+        return;
+    }
+    const storage::LoadResult result = storage::loadProject(state, audio, gProjList[gLoadCursor], gParts);
+    gMode = MENU_MODE_MAIN;
+    state.modalOpen = false;
+    char msg[32];
+    if (result == storage::LOAD_OK) snprintf(msg, sizeof(msg), "LOADED: %s", gProjList[gLoadCursor]);
+    actions::showToast(state, result == storage::LOAD_OK ? msg : loadErrorText(result), 1100);
 }
 
 void handleLoadListInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
@@ -545,18 +653,19 @@ void handleLoadListInput(DawState& state, AudioEngine& audio, const InputFrame& 
     }
 
     if (in.enter) {
-        const char* target = gProjList[gLoadCursor];
-        bool ok = storage::loadProject(state, audio, target);
-        gMode = MENU_MODE_MAIN;
-        state.modalOpen = false;
         gDeleteArmedIdx = -1;
-        if (ok) {
-            char msg[32];
-            snprintf(msg, sizeof(msg), "LOADED: %s", target);
-            actions::showToast(state, msg, 1100);
-        } else {
-            actions::showToast(state, "LOAD FAILED", 1100);
+        const storage::LoadResult result = storage::inspectProject(gProjList[gLoadCursor], gInfo);
+        if (result != storage::LOAD_OK) {
+            actions::showToast(state, loadErrorText(result), 1300);
+            return;
         }
+        // MIDI starts off: routing meant for someone else's synths would just mute tracks here
+        gParts = gInfo.parts & static_cast<uint8_t>(~songtext::PART_MIDI);
+        if (!gParts) gParts = gInfo.parts;
+        gPartRow = 0;
+        while (!((gInfo.parts >> gPartRow) & 1U)) ++gPartRow; // First part the file has
+        gMode = MENU_MODE_LOAD_PARTS;
+        state.dirty = true;
         return;
     }
 
@@ -578,11 +687,48 @@ void handleLoadListInput(DawState& state, AudioEngine& audio, const InputFrame& 
     }
 }
 
+/** @brief The built-in font is ASCII only: other characters become '?'. */
+void printable(const char* in, char* out, size_t size) {
+    size_t n = 0;
+    for (; *in && n + 1 < size; ++in) {
+        const unsigned char c = static_cast<unsigned char>(*in);
+        if ((c & 0xC0U) == 0x80U) continue; // Rest of a character already shown
+        out[n++] = (c < 0x80U) ? static_cast<char>(c) : '?';
+    }
+    out[n] = '\0';
+}
+
+void drawParts(PondCanvas& canvas, const UiPalette& pal, int y, uint8_t available, int cursor) {
+    for (int i = 0; i < PART_ROWS; ++i) {
+        const int ry = y + i * 14;
+        const bool has = ((available >> i) & 1U) != 0;
+        const bool on = has && ((gParts >> i) & 1U);
+        if (i == cursor) {
+            canvas.fillRect(4, ry - 3, SCREEN_W - 8, 13, pal.card);
+            canvas.fillRect(4, ry - 3, 2, 13, pal.cyan);
+        }
+        canvas.drawRect(12, ry, 7, 7, has ? pal.text : pal.border);
+        if (on) canvas.fillRect(14, ry + 2, 3, 3, pal.mint);
+        canvas.setTextColor(!has ? pal.border : (on ? pal.text : pal.muted));
+        canvas.drawString(PART_NAMES[i], 26, ry);
+        canvas.setTextColor(has ? pal.muted : pal.border);
+        canvas.drawString(has ? PART_HINTS[i] : "not in this file", 84, ry);
+    }
+}
+
 } // namespace
 
 void menuOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
     if (gMode == MENU_MODE_SAVE_NAME) {
         handleSaveNameInput(state, in);
+        return;
+    }
+    if (gMode == MENU_MODE_USER_NAME) {
+        handleUserNameInput(state, in);
+        return;
+    }
+    if (gMode == MENU_MODE_LOAD_PARTS) {
+        handleLoadPartsInput(state, audio, in);
         return;
     }
     if (gMode == MENU_MODE_LOAD_LIST) {
@@ -632,31 +778,60 @@ void menuOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
 
 void menuOnDraw(PondCanvas& canvas, const UiPalette& pal,
                 const DawState& state, const AudioTelemetry& tel) {
-    if (gMode == MENU_MODE_SAVE_NAME) {
-        canvas.fillRect(6, 22, 2, 10, pal.cyan);
+    if (gMode == MENU_MODE_SAVE_NAME || gMode == MENU_MODE_USER_NAME) {
+        const bool save = (gMode == MENU_MODE_SAVE_NAME);
+        canvas.fillRect(4, 20, 2, 10, pal.cyan);
         canvas.setTextColor(pal.text);
-        canvas.drawString("SAVE PROJECT", 12, 23);
+        canvas.drawString(save ? "SAVE SONG" : "YOUR NAME", 10, 21);
         canvas.setTextColor(pal.muted);
         canvas.setTextDatum(top_right);
-        canvas.drawString("/pond/", SCREEN_W - 8, 23);
+        canvas.drawString(save ? "ENT:Save ESC:Bk" : "ENT:OK ESC:Bk", SCREEN_W - 6, 21);
         canvas.setTextDatum(top_left);
 
-        // Clean flat filename input field
-        canvas.fillRect(8, 42, 224, 22, pal.card);
-        canvas.drawFastHLine(8, 63, 224, pal.amber);
+        canvas.fillRect(8, 36, 224, 19, pal.card);
+        const bool typing = !save || gPartRow == 0;
+        canvas.drawFastHLine(8, 54, 224, typing ? pal.amber : pal.border);
         char line[32];
-        snprintf(line, sizeof(line), "%s_", gNameBuf);
+        snprintf(line, sizeof(line), "%s%s", gNameBuf, typing ? "_" : "");
         canvas.setTextColor(pal.text);
-        canvas.drawString(line, 14, 49);
+        canvas.drawString(line, 14, 42);
+        if (save) {
+            canvas.setTextColor(pal.muted);
+            canvas.setTextDatum(top_right);
+            canvas.drawString(".pnd", 226, 42);
+            canvas.setTextDatum(top_left);
+            drawParts(canvas, pal, 64, songtext::PART_ALL, static_cast<int>(gPartRow) - 1);
+        } else {
+            canvas.setTextColor(pal.muted);
+            canvas.drawString("Saved as the author of your songs.", 14, 66);
+        }
+        return;
+    } else if (gMode == MENU_MODE_LOAD_PARTS) {
+        canvas.fillRect(4, 20, 2, 10, pal.cyan);
+        canvas.setTextColor(pal.text);
+        canvas.drawString("LOAD", 10, 21);
         canvas.setTextColor(pal.muted);
         canvas.setTextDatum(top_right);
-        canvas.drawString(".pnd", 226, 49);
+        canvas.drawString("ENT:Load ESC:Bk", SCREEN_W - 6, 21);
         canvas.setTextDatum(top_left);
+        canvas.drawFastHLine(4, 32, SCREEN_W - 8, pal.border);
 
-        canvas.setTextColor(pal.mint);
-        canvas.drawString("ENT Save", 10, 76);
-        canvas.setTextColor(pal.coral);
-        canvas.drawString("ESC Cancel", 80, 76);
+        char line[44];
+        printable(gInfo.title[0] ? gInfo.title : gProjList[gLoadCursor], line, sizeof(line));
+        canvas.setTextColor(pal.text);
+        canvas.drawString(line, 10, 38);
+        char by[SONG_AUTHOR_LEN];
+        printable(gInfo.author, by, sizeof(by));
+        snprintf(line, sizeof(line), "by %s", by[0] ? by : "unknown");
+        canvas.setTextColor(pal.muted);
+        canvas.drawString(line, 10, 50);
+        drawParts(canvas, pal, 66, gInfo.parts, gPartRow);
+        if (gInfo.skipped) {
+            snprintf(line, sizeof(line), "%u line%s not understood", gInfo.skipped, gInfo.skipped == 1 ? "" : "s");
+            canvas.setTextColor(pal.amber);
+            canvas.drawString(line, 10, 110);
+        }
+        return;
     } else if (gMode == MENU_MODE_LOAD_LIST) {
         char hdr[36];
         snprintf(hdr, sizeof(hdr), "LOAD /pond/ (%d)", gProjCount);

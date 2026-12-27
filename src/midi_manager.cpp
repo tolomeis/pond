@@ -135,9 +135,10 @@ void MidiManager::update(DawState& state, AudioEngine& audio) {
     const uint32_t now = platform::nowMs();
 
     // 1. Handle one-shot GM Program Change request from MIDI Setup -> Track Routing
-    if (state.midi.pcSendTrack >= 0 && state.midi.pcSendTrack < NUM_TRACKS) {
-        uint8_t tr = static_cast<uint8_t>(state.midi.pcSendTrack);
-        state.midi.pcSendTrack = -1;
+    for (uint8_t tr = 0; tr < NUM_TRACKS && state.midi.pcSendMask; ++tr) {
+        const uint8_t bit = static_cast<uint8_t>(1U << tr);
+        if (!(state.midi.pcSendMask & bit)) continue;
+        state.midi.pcSendMask &= static_cast<uint8_t>(~bit);
         int16_t prog = state.midi.trackProgram[tr];
         if (prog >= 0 && prog <= 127) {
             uint8_t ch = static_cast<uint8_t>(state.midi.trackOutCh[tr] & 0x0FU);
