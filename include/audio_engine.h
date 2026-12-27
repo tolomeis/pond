@@ -216,6 +216,9 @@ private:
     /** @brief Maps Pond track index (0..3) to its configured 0-based MIDI OUT channel (0..15). */
     uint8_t midiChannelForTrack(uint8_t track) const;
 
+    /** @brief Maps Pond track index (0..3) to the `MidiPort` mask its notes are sent to. */
+    uint8_t midiPortsForTrack(uint8_t track) const;
+
     /** @brief Returns the configured `TrackOutRoute` (`ROUTE_INT`, `ROUTE_EXT`, `ROUTE_BOTH`) for `track`. */
     TrackOutRoute midiRouteForTrack(uint8_t track) const;
 
@@ -223,7 +226,7 @@ private:
     void releaseReroutedTracks();
 
     /** @brief Enqueues a raw 1..3-byte MIDI message into `_midiOutQueue` (non-blocking). */
-    void pushMidiOut(uint8_t len, uint8_t b0, uint8_t b1 = 0, uint8_t b2 = 0);
+    void pushMidiOut(uint8_t len, uint8_t b0, uint8_t b1 = 0, uint8_t b2 = 0, uint8_t ports = MIDI_PORT_BOTH);
 
     /** @brief Advances the drift-free sequencer clock and melodic note gates by `samplesRendered` frames. */
     void advanceSequencer(uint32_t samplesRendered);
@@ -271,7 +274,7 @@ private:
     SpscQueue<AudioCmd, 128> _cmdQueue;      ///< Wait-free SPSC queue carrying `AudioCmd` from UI -> Audio.
     SpscQueue<MidiOutMsg, 128> _midiOutQueue;///< Wait-free SPSC queue carrying `MidiOutMsg` from Audio -> UI.
     std::atomic<uint8_t> _midiOutFlags{0};   ///< Active `MidiOutFlags` bitmask (seq notes, live notes, clock).
-    std::atomic<uint32_t> _midiTrackMap{0};  ///< Bit-packed per-track `(route<<4)|ch` (8 bits per track).
+    std::atomic<uint32_t> _midiTrackMap{0};  ///< Bit-packed per-track `(ports<<6)|(route<<4)|ch` (8 bits per track).
     uint8_t _appliedMidiFlags = 0;           ///< Audio-thread copy of `_midiOutFlags` as of the last block.
     uint32_t _appliedMidiMap = 0;            ///< Audio-thread copy of `_midiTrackMap` as of the last block.
     bool _initialized = false;               ///< True once `begin()` has initialized the engine.

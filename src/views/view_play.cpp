@@ -98,68 +98,15 @@ void playOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
     if (in.right) actions::adjustBpm(state, audio, +5);
 
     if (in.noMod) {
-        // [ / ] shift keyboard octave down/up (C1..C6)
-        if (in.keyPressed('[')) {
-            if (state.octave > 1) {
-                actions::releaseAllNotes(state, audio);
-                state.octave--;
-                char msg[20];
-                snprintf(msg, sizeof(msg), "OCTAVE C%d", state.octave);
-                actions::showToast(state, msg);
-            }
-        }
-        if (in.keyPressed(']')) {
-            if (state.octave < 6) {
-                actions::releaseAllNotes(state, audio);
-                state.octave++;
-                char msg[20];
-                snprintf(msg, sizeof(msg), "OCTAVE C%d", state.octave);
-                actions::showToast(state, msg);
-            }
-        }
+        if (in.keyPressed('[')) actions::shiftOctave(state, audio, -1);
+        if (in.keyPressed(']')) actions::shiftOctave(state, audio, +1);
         // , / . browse presets; ' cycles synth engine (Juno / DX7 / Piano)
         if (in.keyPressed(',')) actions::cycleTrackPatch(state, audio, state.activeTrack, -1);
         if (in.keyPressed('.')) actions::cycleTrackPatch(state, audio, state.activeTrack, +1);
         if (in.keyPressed('\'')) actions::cycleTrackEngine(state, audio, state.activeTrack);
     }
 
-    // Polyphonic key diffing: scan currently held keys -> emit exact noteOn / noteOff pairs
-    bool curNotes[128] = {false};
-    if (in.noMod && in.curDown) {
-        for (int c = 0; c < 128; ++c) {
-            if (!in.curDown[c]) continue;
-            int midi = -1;
-            int drumLane = -1;
-            if (state.activeTrack == DRUM_TRACK) {
-                drumLane = actions::mapDrumKeyToLane(static_cast<char>(c));
-                if (drumLane >= 0) midi = DRUM_LANE_NOTES[drumLane];
-            } else {
-                midi = actions::mapMelodicKeyToMidi(static_cast<char>(c), state.octave);
-            }
-
-            if (midi > 0 && midi < 128) {
-                curNotes[midi] = true;
-                if (!state.pressedNotes[midi]) {
-                    state.pressedNotes[midi] = 1;
-                    state.lastNote = static_cast<int8_t>(midi);
-                    audio.noteOn(state.activeTrack, static_cast<uint8_t>(midi), 0.85f);
-                    state.dirty = true;
-
-                    actions::recordLiveNote(state, audio, state.activeTrack,
-                                            static_cast<uint8_t>(midi), in.shift, drumLane);
-                }
-            }
-        }
-    }
-
-    // Release any keys held on the previous tick that are now released
-    for (int n = 0; n < 128; ++n) {
-        if (state.pressedNotes[n] && !curNotes[n]) {
-            state.pressedNotes[n] = 0;
-            audio.noteOff(state.activeTrack, static_cast<uint8_t>(n));
-            state.dirty = true;
-        }
-    }
+    actions::playKeyboard(state, audio, in);
 }
 
 void playOnDraw(PondCanvas& canvas, const UiPalette& pal,

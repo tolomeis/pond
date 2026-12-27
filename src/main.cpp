@@ -36,6 +36,7 @@
 #include "input_manager.h"
 #include "midi_manager.h"
 #include "gui_manager.h"
+#include "status_led.h"
 #include "boot_splash.h"
 #include "sd_storage.h"
 
@@ -148,6 +149,8 @@ void loop() {
         gInput.update(gDaw, gAudio);
         gMidi.update(gDaw, gAudio);
     }
+
+    pond::updateStatusLed(gDaw, gAudio.telemetry());
 
     // Yield 1 FreeRTOS tick (~1 ms) to keep Core 1 IDLE watchdog happy -> ~1 kHz effective poll rate
     vTaskDelay(1);

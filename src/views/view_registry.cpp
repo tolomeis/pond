@@ -69,9 +69,9 @@ static const ViewDef kViews[VIEW_COUNT] = {
         "SY",
         "SYNTH",
         {
-            ";/. Pick row  ,// Change  ' Engine",
-            "v/ENT: OSC>FLT>ENV>LFO>FX BS:Reset",
-            "q/w a/s e/r d/f t/y g/h:Knob x:Mode",
+            ";/. Pick row   ,// Change (hold)",
+            "Z-M / Q-P : Play notes   [/]: Octave",
+            "ENT:Page  ' :Engine  BS:Reset page",
             "REC+PLAY: records knobs  DEL: Clear"
         },
         false,

@@ -31,17 +31,17 @@ public:
     void update(DawState& state, AudioEngine& audio);
 
     /**
-     * @brief Feeds one raw MIDI 1.0 byte into the state-machine parser (transport-agnostic).
+     * @brief Feeds one raw MIDI 1.0 byte from the serial port into the state-machine parser.
      *
      * Can be called from Grove UART (`Serial1`), future USB MIDI Device, or Linux ALSA MIDI.
      */
     void feedByte(uint8_t byte, DawState& state, AudioEngine& audio);
 
-    /** @brief Writes `len` (1..3) raw MIDI bytes out the active hardware transport and updates TX telemetry. */
-    void sendRaw(const uint8_t* data, uint8_t len, DawState& state);
+    /** @brief Writes `len` (1..3) raw MIDI bytes to the ports in the `MidiPort` mask and updates TX telemetry. */
+    void sendRaw(const uint8_t* data, uint8_t len, DawState& state, uint8_t ports = MIDI_PORT_BOTH);
 
 private:
-    void handleChannelMessage(uint8_t status, uint8_t d0, uint8_t d1,
+    void handleChannelMessage(MidiPort port, uint8_t status, uint8_t d0, uint8_t d1,
                               DawState& state, AudioEngine& audio);
 
     // Pure C++ MIDI 1.0 byte-stream parser state
@@ -54,6 +54,7 @@ private:
     // Non-blocking "Test Note TX" note-off timer (0 = idle)
     uint32_t _testNoteOffMs = 0;
     uint8_t  _testNoteCh    = 0;
+    uint8_t _testNotePorts = MIDI_PORT_BOTH; ///< Ports the pending test note went to
     bool     _uartStarted   = false;
 };
 

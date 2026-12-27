@@ -334,6 +334,11 @@ uint8_t AudioEngine::midiChannelForTrack(uint8_t track) const {
     return static_cast<uint8_t>((packed >> (track * 8)) & 0x0FU);
 }
 
+uint8_t AudioEngine::midiPortsForTrack(uint8_t track) const {
+    if (track >= NUM_TRACKS) return 0;
+    return static_cast<uint8_t>((_midiTrackMap.load(std::memory_order_relaxed) >> (track * 8 + 6)) & 0x03U);
+}
+
 TrackOutRoute AudioEngine::midiRouteForTrack(uint8_t track) const {
     if (track >= NUM_TRACKS) return ROUTE_INT;
     uint32_t packed = _midiTrackMap.load(std::memory_order_relaxed);
@@ -341,8 +346,13 @@ TrackOutRoute AudioEngine::midiRouteForTrack(uint8_t track) const {
     return (rt < ROUTE_COUNT) ? static_cast<TrackOutRoute>(rt) : ROUTE_INT;
 }
 
-void AudioEngine::pushMidiOut(uint8_t len, uint8_t b0, uint8_t b1, uint8_t b2) {
-    MidiOutMsg msg = {len, b0, b1, b2};
+void AudioEngine::pushMidiOut(uint8_t len, uint8_t b0, uint8_t b1, uint8_t b2, uint8_t ports) {
+    MidiOutMsg msg;
+    msg.len = len;
+    msg.b0 = b0;
+    msg.b1 = b1;
+    msg.b2 = b2;
+    msg.ports = ports;
     _midiOutQueue.push(msg); // Wait-free; silently drops if UI hasn't drained yet
 }
 
@@ -359,7 +369,7 @@ void AudioEngine::releaseReroutedTracks() {
         const uint8_t now = static_cast<uint8_t>(map >> (t * 8));
         if (was == now && !notesOutDisabled) continue;
         if ((_appliedMidiFlags & NOTE_FLAGS) && ((was >> 4) & 0x03U) != ROUTE_INT) {
-            pushMidiOut(3, static_cast<uint8_t>(0xB0U | (was & 0x0FU)), 123, 0); // CC 123 All Notes Off
+            pushMidiOut(3, static_cast<uint8_t>(0xB0U | (was & 0x0FU)), 123, 0, was >> 6); // CC 123 All Notes Off
         }
         if (was != now) {
             amy_event off = amy_default_event();
@@ -751,7 +761,7 @@ void AudioEngine::releaseSeqNote(uint8_t track) {
             midiRouteForTrack(track) != ROUTE_INT) {
             uint8_t ch = midiChannelForTrack(track);
             pushMidiOut(3, static_cast<uint8_t>(0x80U | ch),
-                        static_cast<uint8_t>(_seqActiveNote[track] & 0x7F), 0);
+                        static_cast<uint8_t>(_seqActiveNote[track] & 0x7F), 0, midiPortsForTrack(track));
         }
         _seqActiveNote[track] = -1;
         _seqGateRemain[track] = 0;
@@ -776,7 +786,7 @@ void AudioEngine::releasePreviewNote(uint8_t track) {
         if ((_midiOutFlags.load(std::memory_order_relaxed) & MIDI_FLAG_OUT_LIVE) &&
             midiRouteForTrack(track) != ROUTE_INT) {
             pushMidiOut(3, static_cast<uint8_t>(0x80U | midiChannelForTrack(track)),
-                        static_cast<uint8_t>(_previewNote[track] & 0x7F), 0);
+                        static_cast<uint8_t>(_previewNote[track] & 0x7F), 0, midiPortsForTrack(track));
         }
         _previewNote[track] = -1;
         _previewRemain[track] = 0;
@@ -833,7 +843,7 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
                 if (v7 < 1) v7 = 1;
                 if (v7 > 127) v7 = 127;
                 pushMidiOut(3, static_cast<uint8_t>(0x90U | ch),
-                            static_cast<uint8_t>(cmd.note & 0x7F), static_cast<uint8_t>(v7));
+                            static_cast<uint8_t>(cmd.note & 0x7F), static_cast<uint8_t>(v7), midiPortsForTrack(tr));
             }
             _telemetry.trackPulse[tr] = 255; // Flash track activity LED on GUI
             break;
@@ -863,7 +873,7 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
                 (_midiOutFlags.load(std::memory_order_relaxed) & MIDI_FLAG_OUT_LIVE)) {
                 uint8_t ch = midiChannelForTrack(tr);
                 pushMidiOut(3, static_cast<uint8_t>(0x80U | ch),
-                            static_cast<uint8_t>(cmd.note & 0x7F), 0);
+                            static_cast<uint8_t>(cmd.note & 0x7F), 0, midiPortsForTrack(tr));
             }
             break;
         }
@@ -897,7 +907,7 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
                 if (v7 < 1) v7 = 1;
                 if (v7 > 127) v7 = 127;
                 pushMidiOut(3, static_cast<uint8_t>(0x90U | midiChannelForTrack(tr)),
-                            static_cast<uint8_t>(cmd.note & 0x7F), static_cast<uint8_t>(v7));
+                            static_cast<uint8_t>(cmd.note & 0x7F), static_cast<uint8_t>(v7), midiPortsForTrack(tr));
             }
 
             if (tr < NUM_MELODIC_TRACKS) {
@@ -933,7 +943,7 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
                 for (uint8_t t = 0; t < NUM_TRACKS; ++t) {
                     if (midiRouteForTrack(t) != ROUTE_INT) {
                         uint8_t ch = midiChannelForTrack(t);
-                        pushMidiOut(3, static_cast<uint8_t>(0xB0U | ch), 123, 0); // CC 123 All Notes Off
+                        pushMidiOut(3, static_cast<uint8_t>(0xB0U | ch), 123, 0, midiPortsForTrack(t)); // CC 123 All Notes Off
                     }
                 }
             }
@@ -1343,10 +1353,10 @@ void AudioEngine::triggerStep(uint8_t step) {
             uint8_t mch = midiChannelForTrack(t);
             pushMidiOut(3, static_cast<uint8_t>(0x90U | mch),
                         static_cast<uint8_t>(st.note & 0x7F),
-                        accent ? 117 : 80);
+                        accent ? 117 : 80, midiPortsForTrack(t));
             if (glideIn && prevNote >= 0 && prevNote != static_cast<int8_t>(st.note)) {
                 pushMidiOut(3, static_cast<uint8_t>(0x80U | mch),
-                            static_cast<uint8_t>(prevNote & 0x7F), 0);
+                            static_cast<uint8_t>(prevNote & 0x7F), 0, midiPortsForTrack(t));
             }
         }
 
@@ -1394,7 +1404,7 @@ void AudioEngine::triggerStep(uint8_t step) {
                         if (v7 > 127) v7 = 127;
                         pushMidiOut(3, static_cast<uint8_t>(0x90U | drCh),
                                     static_cast<uint8_t>(DRUM_LANE_NOTES[lane] & 0x7F),
-                                    static_cast<uint8_t>(v7));
+                                    static_cast<uint8_t>(v7), midiPortsForTrack(DRUM_TRACK));
                     }
                 }
             }

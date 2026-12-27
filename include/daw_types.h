@@ -87,11 +87,30 @@ enum ViewMode : uint8_t {
     VIEW_COUNT
 };
 
-/** @brief Incoming Grove UART MIDI routing mode. */
+/** @brief What the RGB LED shows. */
+enum LedMode : uint8_t {
+    LED_OFF = 0,
+    LED_LEVEL,  ///< Output level, green to red
+    LED_BEAT,   ///< Flashes on the beat
+    LED_TRACK,  ///< Hits of the selected track
+    LED_ALL,    ///< Color of the track that played last
+    LED_MIX,    ///< Red = drums, green = lead + keys, blue = bass
+    LED_MODE_COUNT
+};
+
+/** @brief The two MIDI connections, also used as bits of a port mask. */
+enum MidiPort : uint8_t { MIDI_PORT_SERIAL = 1, MIDI_PORT_USB = 2, MIDI_PORT_BOTH = 3 };
+static constexpr int MIDI_PORT_COUNT = 2;
+
+/** @brief What the notes arriving on a MIDI port play. */
 enum MidiInMode : uint8_t {
     MIDI_IN_OFF = 0,   ///< Ignore incoming MIDI messages
-    MIDI_IN_OMNI,      ///< Any incoming channel plays `state.activeTrack`
+    MIDI_IN_ACTIVE,    ///< Any incoming channel plays `state.activeTrack`
     MIDI_IN_MULTI,     ///< Ch 1->T1 LEAD, Ch 2->T2 BASS, Ch 3->T3 KEYS, Ch 10->T4 808
+    MIDI_IN_T1,        ///< Any incoming channel plays this track, whichever one is selected
+    MIDI_IN_T2,
+    MIDI_IN_T3,
+    MIDI_IN_T4,
     MIDI_IN_COUNT
 };
 
@@ -119,12 +138,13 @@ enum MidiOutFlags : uint8_t {
     MIDI_FLAG_CLOCK_OUT = 0x04   ///< Emit 24 PPQN MIDI Clock (0xF8) + Start/Stop
 };
 
-/** @brief Compact 4-byte raw MIDI message transferred wait-free from Audio -> UI for UART/USB TX. */
+/** @brief Compact raw MIDI message transferred wait-free from Audio -> UI for UART/USB TX. */
 struct MidiOutMsg {
     uint8_t len = 0;  ///< Number of valid bytes (1, 2, or 3)
     uint8_t b0  = 0;  ///< Status byte (e.g. 0x90, 0x80, 0xB0, 0xF8)
     uint8_t b1  = 0;  ///< First data byte (note / CC / program)
     uint8_t b2  = 0;  ///< Second data byte (velocity / value)
+    uint8_t ports = MIDI_PORT_BOTH; ///< `MidiPort` mask of where to send it
 };
 
 /** @brief Per-track audio/MIDI output destination (classic groovebox INT / EXT / BOTH routing). */
@@ -137,7 +157,8 @@ enum TrackOutRoute : uint8_t {
 
 /** @brief Customizable MIDI routing settings and live activity diagnostics (owned by UI core). */
 struct MidiConfig {
-    MidiInMode inMode       = MIDI_IN_OMNI;  ///< Default OMNI so plugging a MIDI keyboard works immediately
+    MidiInMode serialIn     = MIDI_IN_ACTIVE; ///< Default ACTIVE so plugging a MIDI keyboard works immediately
+    MidiInMode usbIn        = MIDI_IN_ACTIVE;
     MidiOutMode outMode     = MIDI_OUT_OFF;  ///< Default OFF so Unit MIDI SAM2695 stays silent until enabled
     MidiClockMode clockMode = MIDI_CLK_OFF;  ///< 24 PPQN clock + Start/Stop output
     bool usbMidi            = true;          ///< Enable class-compliant USB-C MIDI Device (PC/Mac/iPad/phone)
@@ -148,6 +169,7 @@ struct MidiConfig {
     // Per-track MIDI OUT routing (T1 LEAD, T2 BASS, T3 KEYS, T4 808)
     TrackOutRoute trackRoute[NUM_TRACKS] = {ROUTE_BOTH, ROUTE_BOTH, ROUTE_BOTH, ROUTE_BOTH};
     uint8_t trackOutCh[NUM_TRACKS]       = {0, 1, 2, 9};     ///< 0-based MIDI channels (Ch 1, 2, 3, 10)
+    uint8_t trackPorts[NUM_TRACKS]       = {MIDI_PORT_BOTH, MIDI_PORT_BOTH, MIDI_PORT_BOTH, MIDI_PORT_BOTH}; ///< `MidiPort` mask
     int16_t trackProgram[NUM_TRACKS]     = {-1, -1, -1, -1}; ///< Optional GM Program (-1=OFF, 0..127)
 
     // One-shot TX requests serviced by MidiManager::update()
@@ -159,13 +181,14 @@ struct MidiConfig {
     char lastMsg[20]        = "---";         ///< Decoded last MIDI event string for MIDI Setup monitor
 };
 
-/** @brief Packs all 4 tracks' `(route, ch)` into one lock-free `uint32_t` for `AudioEngine`. */
+/** @brief Packs all 4 tracks' `(ports, route, ch)` into one lock-free `uint32_t` for `AudioEngine`. */
 inline uint32_t packMidiTrackMap(const MidiConfig& m) {
     uint32_t packed = 0;
     for (int t = 0; t < NUM_TRACKS; ++t) {
         uint8_t ch = static_cast<uint8_t>(m.trackOutCh[t] & 0x0FU);
         uint8_t rt = static_cast<uint8_t>(m.trackRoute[t] & 0x03U);
-        packed |= static_cast<uint32_t>(ch | (rt << 4)) << (t * 8);
+        uint8_t ports = static_cast<uint8_t>(m.trackPorts[t] & 0x03U);
+        packed |= static_cast<uint32_t>(ch | (rt << 4) | (ports << 6)) << (t * 8);
     }
     return packed;
 }
@@ -418,6 +441,7 @@ struct DawState {
     bool modalOpen = false;             // True while MENU Load browser is open (lets Esc close modal without Panic)
     uint8_t lcdBrightness = 200;        // LCD backlight brightness (40..255)
     uint8_t uiTheme = 0;                // Active UiThemeId (0=OP-1, 1=FIELD, 2=AMBER, 3=SAGE, 4=NEON)
+    uint8_t ledMode = LED_ALL;          // Active LedMode of the RGB LED
     MidiConfig midi;                    // Grove UART MIDI routing, clock, CC, and live activity monitor
     char projectName[20] = "timevortex"; // Active project stem (saved as `/pond/<name>.pnd`)
 

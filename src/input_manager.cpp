@@ -119,9 +119,15 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
     // GLOBAL CONTROLS (active across all views)
     // =========================================================================
 
-    if (in.tab) {
+    // Tab / Shift+Tab: next / previous view. Ctrl+1..7: straight to a view
+    int newView = -1;
+    if (in.tab) newView = (state.view + (in.shift ? VIEW_COUNT - 1 : 1)) % VIEW_COUNT;
+    if (in.ctrl && !in.fn && !in.alt) {
+        for (int v = 0; v < VIEW_COUNT; ++v) if (in.keyPressed(static_cast<char>('1' + v))) newView = v;
+    }
+    if (newView >= 0 && newView != state.view) {
         actions::releaseAllNotes(state, audio);
-        state.view = static_cast<ViewMode>((state.view + 1) % VIEW_COUNT);
+        state.view = static_cast<ViewMode>(newView);
         char msg[24];
         snprintf(msg, sizeof(msg), "VIEW: %s", getViewDef(state.view).fullName);
         actions::showToast(state, msg, 750);

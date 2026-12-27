@@ -39,6 +39,11 @@ void setDisplayBrightness(uint8_t brightness) {
     M5Cardputer.Display.setBrightness(brightness);
 }
 
+void setLed(uint8_t r, uint8_t g, uint8_t b) {
+    constexpr uint8_t RGB_LED_PIN = 21; // WS2812 on the StampS3 module
+    rgbLedWrite(RGB_LED_PIN, r, g, b);
+}
+
 void presentFull(PondCanvas& canvas) {
     canvas.pushSprite(&M5Cardputer.Display, 0, 0);
 }

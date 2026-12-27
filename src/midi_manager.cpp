@@ -71,11 +71,17 @@ ParamId paramForCc(uint8_t cc) {
     }
 }
 
-int8_t resolveMidiInTrack(const DawState& state, uint8_t ch0) {
-    if (state.midi.inMode == MIDI_IN_OMNI) {
+MidiInMode inModeOf(const DawState& state, MidiPort port) {
+    return (port == MIDI_PORT_USB) ? state.midi.usbIn : state.midi.serialIn;
+}
+
+int8_t resolveMidiInTrack(const DawState& state, MidiPort port, uint8_t ch0) {
+    const MidiInMode mode = inModeOf(state, port);
+    if (mode >= MIDI_IN_T1 && mode <= MIDI_IN_T4) return static_cast<int8_t>(mode - MIDI_IN_T1);
+    if (mode == MIDI_IN_ACTIVE) {
         return static_cast<int8_t>(state.activeTrack);
     }
-    if (state.midi.inMode == MIDI_IN_MULTI) {
+    if (mode == MIDI_IN_MULTI) {
         switch (ch0) {
             case 0: return 0;          // MIDI Ch 1  -> T1 LEAD
             case 1: return 1;          // MIDI Ch 2  -> T2 BASS
@@ -109,18 +115,19 @@ void MidiManager::begin() {
 #endif
 }
 
-void MidiManager::sendRaw(const uint8_t* data, uint8_t len, DawState& state) {
+void MidiManager::sendRaw(const uint8_t* data, uint8_t len, DawState& state, uint8_t ports) {
     if (!data || len == 0 || len > 3) return;
 #ifndef POND_PLATFORM_LINUX
-    if (_uartStarted) {
+    if (_uartStarted && (ports & MIDI_PORT_SERIAL)) {
         Serial1.write(data, len);
     }
 #ifdef POND_HAS_USB_MIDI
-    if (state.midi.usbMidi) {
+    if (state.midi.usbMidi && (ports & MIDI_PORT_USB)) {
         sendUsbPacket(data, len);
     }
 #endif
 #endif
+    (void)ports;
     state.midi.lastTxMs = platform::nowMs();
 }
 
@@ -135,7 +142,7 @@ void MidiManager::update(DawState& state, AudioEngine& audio) {
         if (prog >= 0 && prog <= 127) {
             uint8_t ch = static_cast<uint8_t>(state.midi.trackOutCh[tr] & 0x0FU);
             const uint8_t pcMsg[2] = {static_cast<uint8_t>(0xC0U | ch), static_cast<uint8_t>(prog)};
-            sendRaw(pcMsg, 2, state);
+            sendRaw(pcMsg, 2, state, state.midi.trackPorts[tr]);
             snprintf(state.midi.lastMsg, sizeof(state.midi.lastMsg),
                      "TX C%u PC:%d", static_cast<unsigned>(ch + 1U), static_cast<int>(prog));
             state.dirty = true;
@@ -147,7 +154,8 @@ void MidiManager::update(DawState& state, AudioEngine& audio) {
         state.midi.testNoteReq = false;
         _testNoteCh = static_cast<uint8_t>(state.midi.trackOutCh[0] & 0x0FU);
         const uint8_t onMsg[3] = {static_cast<uint8_t>(0x90U | _testNoteCh), 60, 100};
-        sendRaw(onMsg, 3, state);
+        _testNotePorts = state.midi.trackPorts[0];
+        sendRaw(onMsg, 3, state, _testNotePorts);
         _testNoteOffMs = now + 220U;
         snprintf(state.midi.lastMsg, sizeof(state.midi.lastMsg),
                  "TX C%u N:C4 V:100", static_cast<unsigned>(_testNoteCh + 1U));
@@ -156,7 +164,7 @@ void MidiManager::update(DawState& state, AudioEngine& audio) {
     if (_testNoteOffMs != 0 && static_cast<int32_t>(now - _testNoteOffMs) >= 0) {
         _testNoteOffMs = 0;
         const uint8_t offMsg[3] = {static_cast<uint8_t>(0x80U | _testNoteCh), 60, 0};
-        sendRaw(offMsg, 3, state);
+        sendRaw(offMsg, 3, state, _testNotePorts);
     }
 
     // 3. Handle one-shot "MIDI Panic" (CC 123 All Notes Off + CC 120 All Sound Off on all 16 ch)
@@ -190,7 +198,7 @@ void MidiManager::update(DawState& state, AudioEngine& audio) {
             uint8_t cin = static_cast<uint8_t>(pkt.header & 0x0FU);
             // Dispatch complete USB-MIDI packets directly so they never disturb UART running status
             if (cin >= 0x08U && cin <= 0x0EU) {
-                handleChannelMessage(pkt.byte1, pkt.byte2, pkt.byte3, state, audio);
+                handleChannelMessage(MIDI_PORT_USB, pkt.byte1, pkt.byte2, pkt.byte3, state, audio);
             } else if (cin == 0x0FU && pkt.byte1 >= 0xF8U) {
                 if (state.midi.softThru) {
                     sendRaw(&pkt.byte1, 1, state);
@@ -209,7 +217,7 @@ void MidiManager::update(DawState& state, AudioEngine& audio) {
     while (audio.popMidiOut(msg)) {
         if (msg.len >= 1 && msg.len <= 3) {
             const uint8_t raw[3] = {msg.b0, msg.b1, msg.b2};
-            sendRaw(raw, msg.len, state);
+            sendRaw(raw, msg.len, state, msg.ports);
         }
     }
 
@@ -273,11 +281,11 @@ void MidiManager::feedByte(uint8_t byte, DawState& state, AudioEngine& audio) {
         uint8_t d0 = _data[0];
         uint8_t d1 = (_expectedData > 1) ? _data[1] : 0;
         _dataIdx = 0; // Keep `_runningStatus` alive for MIDI Running Status
-        handleChannelMessage(_runningStatus, d0, d1, state, audio);
+        handleChannelMessage(MIDI_PORT_SERIAL, _runningStatus, d0, d1, state, audio);
     }
 }
 
-void MidiManager::handleChannelMessage(uint8_t status, uint8_t d0, uint8_t d1,
+void MidiManager::handleChannelMessage(MidiPort port, uint8_t status, uint8_t d0, uint8_t d1,
                                        DawState& state, AudioEngine& audio) {
     const uint8_t type = static_cast<uint8_t>(status & 0xF0U);
     const uint8_t ch0  = static_cast<uint8_t>(status & 0x0FU);
@@ -291,9 +299,7 @@ void MidiManager::handleChannelMessage(uint8_t status, uint8_t d0, uint8_t d1,
         sendRaw(raw, msgLen, state);
     }
 
-    if (state.midi.inMode == MIDI_IN_OFF) return;
-
-    const int8_t track = resolveMidiInTrack(state, ch0);
+    const int8_t track = resolveMidiInTrack(state, port, ch0);
     if (track < 0 || track >= NUM_TRACKS) return;
     const uint8_t trIdx = static_cast<uint8_t>(track);
 

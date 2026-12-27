@@ -53,6 +53,8 @@ uint32_t freeHeapBytes();
 // Display lifecycle & presentation
 void initDisplay(uint8_t brightness);
 void setDisplayBrightness(uint8_t brightness);
+/** @brief Sets the RGB LED (0..255 each). Does nothing where there is none. */
+void setLed(uint8_t r, uint8_t g, uint8_t b);
 void presentFull(PondCanvas& canvas);
 void presentStrips(PondCanvas& canvas, int topH, int bottomY);
 

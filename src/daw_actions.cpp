@@ -101,6 +101,56 @@ int mapMidiNoteToDrumLane(uint8_t midiNote) {
     }
 }
 
+void shiftOctave(DawState& state, AudioEngine& audio, int delta) {
+    const int next = state.octave + delta;
+    if (next < 1 || next > 6) return;
+    releaseAllNotes(state, audio);
+    state.octave = static_cast<int8_t>(next);
+    char msg[20];
+    snprintf(msg, sizeof(msg), "OCTAVE C%d", state.octave);
+    showToast(state, msg);
+}
+
+void playKeyboard(DawState& state, AudioEngine& audio, const InputFrame& in) {
+    // Polyphonic key diffing: scan currently held keys -> emit exact noteOn / noteOff pairs
+    bool curNotes[128] = {false};
+    if (in.noMod && in.curDown) {
+        for (int c = 0; c < 128; ++c) {
+            if (!in.curDown[c]) continue;
+            int midi = -1;
+            int drumLane = -1;
+            if (state.activeTrack == DRUM_TRACK) {
+                drumLane = mapDrumKeyToLane(static_cast<char>(c));
+                if (drumLane >= 0) midi = DRUM_LANE_NOTES[drumLane];
+            } else {
+                midi = mapMelodicKeyToMidi(static_cast<char>(c), state.octave);
+            }
+
+            if (midi > 0 && midi < 128) {
+                curNotes[midi] = true;
+                if (!state.pressedNotes[midi]) {
+                    state.pressedNotes[midi] = 1;
+                    state.lastNote = static_cast<int8_t>(midi);
+                    audio.noteOn(state.activeTrack, static_cast<uint8_t>(midi), 0.85f);
+                    state.dirty = true;
+
+                    recordLiveNote(state, audio, state.activeTrack,
+                                            static_cast<uint8_t>(midi), in.shift, drumLane);
+                }
+            }
+        }
+    }
+
+    // Release any keys held on the previous tick that are now released
+    for (int n = 0; n < 128; ++n) {
+        if (state.pressedNotes[n] && !curNotes[n]) {
+            state.pressedNotes[n] = 0;
+            audio.noteOff(state.activeTrack, static_cast<uint8_t>(n));
+            state.dirty = true;
+        }
+    }
+}
+
 void recordLiveNote(DawState& state, AudioEngine& audio, uint8_t track,
                     uint8_t midiNote, bool accent, int drumLaneOverride) {
     const auto& tel = audio.telemetry();

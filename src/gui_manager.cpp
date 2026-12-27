@@ -177,7 +177,8 @@ void GuiManager::drawTopBar(const DawState& state, const AudioTelemetry& telemet
     const uint32_t now = platform::nowMs();
     const bool rxActive = (state.midi.lastRxMs != 0 && (now - state.midi.lastRxMs) < 150U);
     const bool txActive = (state.midi.lastTxMs != 0 && (now - state.midi.lastTxMs) < 150U);
-    const bool midiEnabled = (state.midi.inMode != MIDI_IN_OFF) ||
+    const bool midiEnabled = (state.midi.serialIn != MIDI_IN_OFF) ||
+                             (state.midi.usbMidi && state.midi.usbIn != MIDI_IN_OFF) ||
                              (state.midi.outMode != MIDI_OUT_OFF) ||
                              (state.midi.clockMode != MIDI_CLK_OFF) ||
                              state.midi.softThru;
@@ -219,8 +220,8 @@ void GuiManager::drawHelpOverlay(const DawState& state) {
 
     _canvas.drawFastHLine(4, 90, SCREEN_W - 8, _pal.border);
     _canvas.setTextColor(_pal.muted);
-    _canvas.drawString("GLB: TAB:View SPC:Play Fn+1-4:Trk", 6, 95);
-    _canvas.drawString("-/=:Vol Fn+-/=:BPM ESC:Panic", 6, 107);
+    _canvas.drawString("TAB,Sh+TAB,Ct+1-7:View Fn+1-4:Trk", 6, 95);
+    _canvas.drawString("SPC:Play -/=:Vol Fn+-/=:BPM ESC:Panic", 6, 107);
 }
 
 void GuiManager::drawBottomStrip(const DawState& state, const AudioTelemetry& telemetry) {

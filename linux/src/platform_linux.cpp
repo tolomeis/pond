@@ -210,6 +210,8 @@ void setDisplayBrightness(uint8_t brightness) {
     }
 }
 
+void setLed(uint8_t, uint8_t, uint8_t) {}
+
 void presentFull(PondCanvas& canvas) {
     if (!gLvCanvas) return;
     gLastCanvas = &canvas;

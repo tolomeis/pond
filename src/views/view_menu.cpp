@@ -116,10 +116,11 @@ void onOpenMidiTracks(void* rawCtx) {
 // MIDI Setup Sub-Page Callbacks (Grove Port A: RX=G1, TX=G2 @ 31250 + USB-C)
 // =============================================================================
 
-static const char* const MIDI_IN_LABELS[MIDI_IN_COUNT]   = {"OFF", "OMNI", "MULTI"};
+static const char* const MIDI_IN_LABELS[MIDI_IN_COUNT]   = {"OFF", "ACTIVE", "MULTI", "T1", "T2", "T3", "T4"};
 static const char* const MIDI_OUT_LABELS[MIDI_OUT_COUNT] = {"OFF", "SEQ", "LIVE", "BOTH"};
 static const char* const MIDI_CLK_LABELS[MIDI_CLK_COUNT] = {"OFF", "SEND"};
 static const char* const ROUTE_LABELS[ROUTE_COUNT]       = {"INT", "EXT", "BOTH"};
+static const char* const PORT_LABELS[MIDI_PORT_BOTH]     = {"SERIAL", "USB", "BOTH"};
 
 int32_t getMidiUsb(void* rawCtx) {
     return static_cast<MenuContext*>(rawCtx)->state->midi.usbMidi ? 1 : 0;
@@ -128,6 +129,19 @@ void setMidiUsb(void* rawCtx, int32_t v) {
     auto* ctx = static_cast<MenuContext*>(rawCtx);
     ctx->state->midi.usbMidi = (v != 0);
     actions::showToast(*ctx->state, ctx->state->midi.usbMidi ? "USB MIDI: ON" : "USB MIDI: OFF", 750);
+}
+
+int32_t getTrkPorts(void* rawCtx) {
+    return static_cast<int32_t>(static_cast<MenuContext*>(rawCtx)->state->midi.trackPorts[gMidiEditTrack]) - 1;
+}
+void setTrkPorts(void* rawCtx, int32_t v) {
+    auto* ctx = static_cast<MenuContext*>(rawCtx);
+    if (v < 0 || v >= MIDI_PORT_BOTH) v = 0;
+    ctx->state->midi.trackPorts[gMidiEditTrack] = static_cast<uint8_t>(v + 1);
+    if (ctx->audio) ctx->audio->setMidiTrackMap(packMidiTrackMap(ctx->state->midi));
+    char msg[24];
+    snprintf(msg, sizeof(msg), "T%u PORT: %s", gMidiEditTrack + 1U, PORT_LABELS[v]);
+    actions::showToast(*ctx->state, msg, 750);
 }
 
 // Per-track MIDI routing callbacks (`MENU_MODE_MIDI_TRACKS`)
@@ -194,21 +208,33 @@ void setTrkGmProg(void* rawCtx, int32_t v) {
 static const ui::MenuItem kMidiTrackItems[] = {
     {"Track",   ui::MENU_ENUM, 0, NUM_TRACKS - 1,  1, TRACK_FULL_NAMES, nullptr, getMidiEditTrk, setMidiEditTrk, nullptr},
     {"Route",   ui::MENU_ENUM, 0, ROUTE_COUNT - 1, 1, ROUTE_LABELS,     nullptr, getTrkRoute,    setTrkRoute,    nullptr},
+    {"Port",    ui::MENU_ENUM, 0, MIDI_PORT_BOTH - 1, 1, PORT_LABELS, nullptr, getTrkPorts,    setTrkPorts,    nullptr},
     {"Out Ch",  ui::MENU_INT,  1, 16,              1, nullptr,          "",      getTrkOutCh,    setTrkOutCh,    nullptr},
     {"GM Prog", ui::MENU_INT,  0, 128,             1, nullptr,          "",      getTrkGmProg,   setTrkGmProg,   nullptr},
 };
 static constexpr uint8_t kMidiTrackCount = sizeof(kMidiTrackItems) / sizeof(kMidiTrackItems[0]);
 
-int32_t getMidiInMode(void* rawCtx) {
-    return static_cast<int32_t>(static_cast<MenuContext*>(rawCtx)->state->midi.inMode);
+int32_t getSerialIn(void* rawCtx) {
+    return static_cast<int32_t>(static_cast<MenuContext*>(rawCtx)->state->midi.serialIn);
 }
-void setMidiInMode(void* rawCtx, int32_t v) {
-    auto* ctx = static_cast<MenuContext*>(rawCtx);
+int32_t getUsbIn(void* rawCtx) {
+    return static_cast<int32_t>(static_cast<MenuContext*>(rawCtx)->state->midi.usbIn);
+}
+void setPortIn(MenuContext* ctx, MidiInMode& mode, const char* name, int32_t v) {
     if (v < 0 || v >= MIDI_IN_COUNT) v = 0;
-    ctx->state->midi.inMode = static_cast<MidiInMode>(v);
+    mode = static_cast<MidiInMode>(v);
+    if (ctx->audio) ctx->audio->allNotesOff(); // A held note's note-off would go to the new track
     char msg[24];
-    snprintf(msg, sizeof(msg), "MIDI IN: %s", MIDI_IN_LABELS[v]);
+    snprintf(msg, sizeof(msg), "%s: %s", name, MIDI_IN_LABELS[v]);
     actions::showToast(*ctx->state, msg, 750);
+}
+void setSerialIn(void* rawCtx, int32_t v) {
+    auto* ctx = static_cast<MenuContext*>(rawCtx);
+    setPortIn(ctx, ctx->state->midi.serialIn, "SERIAL IN", v);
+}
+void setUsbIn(void* rawCtx, int32_t v) {
+    auto* ctx = static_cast<MenuContext*>(rawCtx);
+    setPortIn(ctx, ctx->state->midi.usbIn, "USB IN", v);
 }
 
 int32_t getMidiOutMode(void* rawCtx) {
@@ -285,7 +311,8 @@ void onMidiPanic(void* rawCtx) {
 
 static const ui::MenuItem kMidiItems[] = {
     {"Track Routing", ui::MENU_ACTION, 0, 0,                  0, nullptr,         nullptr, nullptr,          nullptr,          onOpenMidiTracks},
-    {"MIDI In",       ui::MENU_ENUM,   0, MIDI_IN_COUNT - 1,  1, MIDI_IN_LABELS,  nullptr, getMidiInMode,    setMidiInMode,    nullptr},
+    {"Serial In",     ui::MENU_ENUM,   0, MIDI_IN_COUNT - 1,  1, MIDI_IN_LABELS,  nullptr, getSerialIn,      setSerialIn,      nullptr},
+    {"USB In",        ui::MENU_ENUM,   0, MIDI_IN_COUNT - 1,  1, MIDI_IN_LABELS,  nullptr, getUsbIn,         setUsbIn,         nullptr},
     {"MIDI Out",      ui::MENU_ENUM,   0, MIDI_OUT_COUNT - 1, 1, MIDI_OUT_LABELS, nullptr, getMidiOutMode,   setMidiOutMode,   nullptr},
     {"USB MIDI",      ui::MENU_TOGGLE, 0, 1,                  1, nullptr,         nullptr, getMidiUsb,       setMidiUsb,       nullptr},
     {"Clock Out",     ui::MENU_ENUM,   0, MIDI_CLK_COUNT - 1, 1, MIDI_CLK_LABELS, nullptr, getMidiClockMode, setMidiClockMode, nullptr},
@@ -309,6 +336,21 @@ void setThemeVal(void* rawCtx, int32_t v) {
     ctx->state->uiTheme = static_cast<uint8_t>(v);
     char msg[24];
     snprintf(msg, sizeof(msg), "THEME: %s", THEME_NAMES[v]);
+    actions::showToast(*ctx->state, msg, 750);
+}
+
+static const char* const LED_LABELS[LED_MODE_COUNT] = {"OFF", "LEVEL", "BEAT", "TRACK", "ALL TRK", "RGB MIX"};
+
+int32_t getLedMode(void* rawCtx) {
+    return static_cast<int32_t>(static_cast<MenuContext*>(rawCtx)->state->ledMode);
+}
+
+void setLedMode(void* rawCtx, int32_t v) {
+    auto* ctx = static_cast<MenuContext*>(rawCtx);
+    if (v < 0 || v >= LED_MODE_COUNT) v = 0;
+    ctx->state->ledMode = static_cast<uint8_t>(v);
+    char msg[24];
+    snprintf(msg, sizeof(msg), "LED: %s", LED_LABELS[v]);
     actions::showToast(*ctx->state, msg, 750);
 }
 
@@ -400,6 +442,7 @@ static const ui::MenuItem kMenuItems[] = {
     {"Theme",         ui::MENU_ENUM,   0,   THEME_COUNT - 1, 1, THEME_NAMES, nullptr, getThemeVal, setThemeVal, nullptr},
     {"Swing",         ui::MENU_INT,   50,  75,  2, nullptr,     "%",     getSwingVal,    setSwingVal,    nullptr},
     {"Brightness",    ui::MENU_FLOAT, 20, 100, 10, nullptr,     "%",     getBrightPct,   setBrightPct,   nullptr},
+    {"LED",           ui::MENU_ENUM,   0,   LED_MODE_COUNT - 1, 1, LED_LABELS, nullptr, getLedMode, setLedMode, nullptr},
     {"New Blank",     ui::MENU_ACTION, 0,   0,  0, nullptr,     nullptr, nullptr,        nullptr,        onNewBlankSong},
     {"Load Demo",     ui::MENU_ACTION, 0,   0,  0, nullptr,     nullptr, nullptr,        nullptr,        onReloadDemo},
     {"Mount SD Card", ui::MENU_ACTION, 0,   0,  0, nullptr,     nullptr, nullptr,        nullptr,        onMountSd},
@@ -712,7 +755,7 @@ void menuOnDraw(PondCanvas& canvas, const UiPalette& pal,
                          kMidiTrackItems, kMidiTrackCount, gMidiTrackMenu, &ctx,
                          trackColor(pal, gMidiEditTrack), 16);
 
-        // Compact 4-track routing overview footer (I=INT, E=EXT, B=BOTH + Channel)
+        // Compact 4-track routing overview footer (I=INT, E=EXT, B=BOTH + Channel + S=serial, U=USB)
         canvas.drawFastHLine(4, 102, SCREEN_W - 8, pal.border);
         static const char ROUTE_CH[ROUTE_COUNT] = {'I', 'E', 'B'};
         for (uint8_t t = 0; t < NUM_TRACKS; ++t) {
@@ -722,8 +765,10 @@ void menuOnDraw(PondCanvas& canvas, const UiPalette& pal,
             uint16_t col = (t == gMidiEditTrack) ? pal.text
                          : (rt == ROUTE_EXT ? pal.amber
                          : (rt == ROUTE_BOTH ? pal.mint : pal.muted));
-            char cell[12];
-            snprintf(cell, sizeof(cell), "%u:%c/C%u", t + 1U, ROUTE_CH[rt], ch);
+            static const char* const PORT_TAG[4] = {"", "S", "U", "SU"};
+            char cell[16];
+            snprintf(cell, sizeof(cell), "%u%c C%u%s", t + 1U, ROUTE_CH[rt], ch,
+                     (rt == ROUTE_INT) ? "" : PORT_TAG[state.midi.trackPorts[t] & 0x03U]);
             canvas.setTextColor(col);
             canvas.drawString(cell, fx, 107);
         }

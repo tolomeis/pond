@@ -20,50 +20,44 @@ namespace views {
 
 namespace {
 
-/** @brief Keys that move one parameter. Without a `dec` key, `inc` cycles through its options. */
-struct KnobKeys {
-    ParamId id;
-    char dec;
-    char inc;
-};
-
 enum CursorRow : uint8_t { ROW_TRACK = 0, ROW_ENGINE, ROW_PATCH, ROW_KNOBS };
 
 struct PageDef {
     const char* tab;
     uint8_t groups; ///< `ParamFlags` groups reset by Backspace
-    bool drums;     ///< Also available for the drum track
+    bool drums;     ///< Available for the drum track
     uint8_t knobCount;
-    KnobKeys knobs[6];
+    ParamId knobs[6];
 };
 
 const PageDef PAGES[SYNTH_PAGE_COUNT] = {
-    {"OSC", PF_OSC,    false, 6, {{P_OSC1, 'q', 'w'}, {P_OSC2, 'a', 's'}, {P_OSC3, 'e', 'r'},
-                                  {P_OSC4, 'd', 'f'}, {P_OSC5, 't', 'y'}, {P_OSC6, 'g', 'h'}}},
-    {"FLT", PF_FILTER, false, 3, {{P_FILTER_TYPE, 0, 'x'}, {P_CUTOFF, 'q', 'w'}, {P_RESONANCE, 'a', 's'}}},
-    {"ENV", PF_ADSR,   false, 4, {{P_ENV_ATTACK, 'q', 'w'}, {P_ENV_DECAY, 'e', 'r'},
-                                  {P_ENV_SUSTAIN, 'a', 's'}, {P_ENV_RELEASE, 'd', 'f'}}},
-    {"LFO", PF_LFO,    true,  4, {{P_LFO_RATE, 'q', 'w'}, {P_LFO_DEPTH, 'a', 's'},
-                                  {P_LFO_SHAPE, 0, 'x'}, {P_LFO_DEST, 0, 'z'}}},
-    {"FX",  PF_FX,     true,  5, {{P_DELAY_SEND, 'q', 'w'}, {P_REVERB_SEND, 'a', 's'},
-                                  {P_DELAY_TIME, 'e', 'r'}, {P_DELAY_FEEDBACK, 'd', 'f'}, {P_REVERB_SIZE, 't', 'y'}}},
+    {"OSC", PF_OSC,    false, 6, {P_OSC1, P_OSC2, P_OSC3,
+                                  P_OSC4, P_OSC5, P_OSC6}},
+    {"FLT", PF_FILTER, false, 3, {P_FILTER_TYPE, P_CUTOFF, P_RESONANCE}},
+    {"ENV", PF_ADSR,   false, 4, {P_ENV_ATTACK, P_ENV_DECAY,
+                                  P_ENV_SUSTAIN, P_ENV_RELEASE}},
+    {"LFO", PF_LFO,    true,  4, {P_LFO_RATE, P_LFO_DEPTH,
+                                  P_LFO_SHAPE, P_LFO_DEST}},
+    {"FX",  PF_FX,     true,  5, {P_DELAY_SEND, P_REVERB_SEND,
+                                  P_DELAY_TIME, P_DELAY_FEEDBACK, P_REVERB_SIZE}},
 };
 
-/** @brief Page being shown: OSC falls back to FLT on tracks whose engine has no OSC knobs. */
+/** @brief True if the selected track has this page: drums only LFO and FX, OSC only Pond's engines. */
+bool hasPage(const DawState& state, uint8_t page) {
+    if (page >= SYNTH_PAGE_COUNT) return false;
+    if (state.activeTrack >= NUM_MELODIC_TRACKS) return PAGES[page].drums;
+    return page != SYNTH_PAGE_OSC || isNativeEngine(state.tracks[state.activeTrack].engine);
+}
+
+/** @brief Page being shown: falls back to the first one the track has. */
 uint8_t currentPageIndex(const DawState& state) {
-    const uint8_t t = (state.activeTrack < NUM_MELODIC_TRACKS) ? state.activeTrack : 0;
-    if (state.synthPage >= SYNTH_PAGE_COUNT) return SYNTH_PAGE_FILTER;
-    if (state.synthPage == SYNTH_PAGE_OSC && !isNativeEngine(state.tracks[t].engine)) return SYNTH_PAGE_FILTER;
-    return state.synthPage;
+    uint8_t page = state.synthPage;
+    if (!hasPage(state, page)) page = SYNTH_PAGE_OSC;
+    while (!hasPage(state, page)) ++page;
+    return page;
 }
 
 const PageDef& currentPage(const DawState& state) { return PAGES[currentPageIndex(state)]; }
-
-/** @brief Track shown by the current page (drums only have the LFO and FX pages). */
-uint8_t shownTrack(const DawState& state) {
-    const uint8_t count = currentPage(state).drums ? NUM_TRACKS : NUM_MELODIC_TRACKS;
-    return (state.activeTrack < count) ? state.activeTrack : 0;
-}
 
 void drawKnobRow(PondCanvas& canvas, const UiPalette& pal, const DawState& state, uint8_t track,
                  ParamId id, int y, int w, int labelW, bool active, bool focused, uint16_t col) {
@@ -176,18 +170,18 @@ void drawLfoGraph(PondCanvas& canvas, const UiPalette& pal, int x, int y, int w,
 } // namespace
 
 void synthOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
-    uint8_t trIdx = shownTrack(state);
-    uint8_t trackCount = currentPage(state).drums ? NUM_TRACKS : NUM_MELODIC_TRACKS;
+    uint8_t trIdx = (state.activeTrack < NUM_TRACKS) ? state.activeTrack : 0;
 
     // Up/Down moves the cursor over track, patch and knobs; Left/Right changes what it points at
     const uint8_t lastRow = static_cast<uint8_t>(ROW_KNOBS + currentPage(state).knobCount - 1);
+    if (state.synthRow > lastRow) state.synthRow = lastRow; // The track changed to one with fewer knobs
     if (in.navUp && state.synthRow > 0) --state.synthRow;
     if (in.navDown && state.synthRow < lastRow) ++state.synthRow;
     if (in.navUp || in.navDown) state.dirty = true;
 
     if (state.synthRow >= ROW_KNOBS) {
         if (in.adjust) {
-            const ParamId id = currentPage(state).knobs[state.synthRow - ROW_KNOBS].id;
+            const ParamId id = currentPage(state).knobs[state.synthRow - ROW_KNOBS];
             actions::nudgeParam(state, audio, trIdx, id, in.adjust, in.shift);
         }
     } else if (in.navLeft || in.navRight) {
@@ -199,16 +193,17 @@ void synthOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
             return;
         } else {
             actions::releaseAllNotes(state, audio);
-            state.activeTrack = static_cast<uint8_t>((trIdx + trackCount + dir) % trackCount);
+            state.activeTrack = static_cast<uint8_t>((trIdx + NUM_TRACKS + dir) % NUM_TRACKS);
             trIdx = state.activeTrack;
             state.dirty = true;
         }
     }
 
-    if (in.enter || in.plainPressed('v')) {
-        uint8_t next = static_cast<uint8_t>((currentPageIndex(state) + 1) % SYNTH_PAGE_COUNT);
-        const uint8_t melodic = (state.activeTrack < NUM_MELODIC_TRACKS) ? state.activeTrack : 0;
-        if (next == SYNTH_PAGE_OSC && !isNativeEngine(state.tracks[melodic].engine)) next = SYNTH_PAGE_FILTER;
+    if (in.enter) {
+        uint8_t next = currentPageIndex(state);
+        do {
+            next = static_cast<uint8_t>((next + 1) % SYNTH_PAGE_COUNT);
+        } while (!hasPage(state, next));
         state.synthPage = static_cast<SynthSubPage>(next);
         if (state.synthRow > ROW_KNOBS) state.synthRow = ROW_KNOBS; // Pages differ in length
         state.dirty = true;
@@ -218,7 +213,7 @@ void synthOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
     const PageDef& page = currentPage(state);
     if (in.del) {
         actions::clearMotion(state, trIdx);
-    } else if (in.backspace || (in.noMod && in.shift && in.keyPressed('x') && (page.groups & (PF_FILTER | PF_ADSR)))) {
+    } else if (in.backspace) {
         actions::resetParams(state, audio, trIdx, page.groups);
         char msg[24];
         snprintf(msg, sizeof(msg), "T%u %s RESET", trIdx + 1U, page.tab);
@@ -226,30 +221,20 @@ void synthOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
         return;
     }
 
+    // Every letter plays the track, so changes can be heard (and recorded) right away
+    actions::playKeyboard(state, audio, in);
+
     if (!in.noMod) return;
 
     if (in.keyPressed('\'')) actions::cycleTrackEngine(state, audio, trIdx);
-    if (in.keyPressed('[')) actions::adjustSwing(state, audio, -2);
-    if (in.keyPressed(']')) actions::adjustSwing(state, audio, +2);
-
-    for (uint8_t i = 0; i < page.knobCount; ++i) {
-        const KnobKeys& k = page.knobs[i];
-        const bool inc = in.keyPressed(k.inc);
-        const bool dec = k.dec && in.keyPressed(k.dec);
-        if (!inc && !dec) continue;
-        state.synthRow = static_cast<uint8_t>(ROW_KNOBS + i); // Cursor follows direct keys
-        if (!k.dec && state.param(trIdx, k.id) >= static_cast<float>(paramDef(k.id).options - 1)) {
-            // Cycling past the last option wraps to the first (nudge skips ones drums can't use)
-            state.tracks[trIdx].p[k.id] = -1.0f;
-        }
-        actions::nudgeParam(state, audio, trIdx, k.id, inc ? +1 : -1, in.shift);
-    }
+    if (in.keyPressed('[')) actions::shiftOctave(state, audio, -1);
+    if (in.keyPressed(']')) actions::shiftOctave(state, audio, +1);
 }
 
 void synthOnDraw(PondCanvas& canvas, const UiPalette& pal,
                  const DawState& state, const AudioTelemetry& tel) {
     const PageDef& page = currentPage(state);
-    const uint8_t trIdx = shownTrack(state);
+    const uint8_t trIdx = (state.activeTrack < NUM_TRACKS) ? state.activeTrack : 0;
     const TrackConfig& tr = state.tracks[trIdx];
     const uint16_t tCol = trackColor(pal, trIdx);
 
@@ -264,7 +249,7 @@ void synthOnDraw(PondCanvas& canvas, const UiPalette& pal,
 
     // Row 1 (y = 20..31): Track tabs + Engine + motion marker + Sub-page tabs
     static const char* const TRK_PILLS[NUM_TRACKS] = {"T1", "T2", "T3", "T4"};
-    for (uint8_t t = 0; t < (page.drums ? NUM_TRACKS : NUM_MELODIC_TRACKS); ++t) {
+    for (uint8_t t = 0; t < NUM_TRACKS; ++t) {
         bool sel = (t == trIdx);
         uint16_t col = trackColor(pal, t);
         int tx = 6 + t * 20;
@@ -283,7 +268,8 @@ void synthOnDraw(PondCanvas& canvas, const UiPalette& pal,
         canvas.drawString("M", 78, 20);
     }
 
-    for (uint8_t i = native ? SYNTH_PAGE_OSC : SYNTH_PAGE_FILTER; i < SYNTH_PAGE_COUNT; ++i) {
+    for (uint8_t i = 0; i < SYNTH_PAGE_COUNT; ++i) {
+        if (!hasPage(state, i)) continue;
         const bool sel = (i == pageIdx);
         const int tx = 130 + i * 23;
         canvas.setTextColor(sel ? pal.text : pal.muted);
@@ -317,7 +303,7 @@ void synthOnDraw(PondCanvas& canvas, const UiPalette& pal,
     if (pageIdx == SYNTH_PAGE_OSC && focus >= 0 && focus < page.knobCount) {
         canvas.setTextColor(pal.muted); // Say in words what the selected knob does
         canvas.setTextDatum(top_right);
-        canvas.drawString(engineParamHint(tr.engine, page.knobs[focus].id), SCREEN_W - 6, 35);
+        canvas.drawString(engineParamHint(tr.engine, page.knobs[focus]), SCREEN_W - 6, 35);
         canvas.setTextDatum(top_left);
     }
 
@@ -331,7 +317,7 @@ void synthOnDraw(PondCanvas& canvas, const UiPalette& pal,
                 // Grey out WIDTH until SHAPE reaches the pulse, and SPEED until something MOVEs
                 const bool idle = (tr.engine == ENGINE_ANALOG) ? (i == 1 && tr.p[P_OSC1] <= SHAPE_SAW)
                                                               : (i == 5 && tr.p[P_OSC5] <= 0.0f);
-                drawKnobRow(canvas, pal, state, trIdx, page.knobs[i].id, 50 + i * 11, 128, 34,
+                drawKnobRow(canvas, pal, state, trIdx, page.knobs[i], 50 + i * 11, 128, 34,
                             true, focus == i, idle ? pal.border : rowCols[i]);
             }
             tickGraphClock(&tr.p[P_OSC1], tr.engine == ENGINE_ANALOG, tel.peakL > 0.02f || tel.peakR > 0.02f);
@@ -341,7 +327,7 @@ void synthOnDraw(PondCanvas& canvas, const UiPalette& pal,
 
         case SYNTH_PAGE_ADSR:
             for (uint8_t i = 0; i < page.knobCount; ++i) {
-                drawKnobRow(canvas, pal, state, trIdx, page.knobs[i].id, 53 + i * 16, 128, 22,
+                drawKnobRow(canvas, pal, state, trIdx, page.knobs[i], 53 + i * 16, 128, 22,
                             tr.adsrOverride, focus == i, rowCols[i]);
             }
             ui::drawAdsrGraph(canvas, pal, 142, 51, 92, 65,
@@ -351,7 +337,7 @@ void synthOnDraw(PondCanvas& canvas, const UiPalette& pal,
 
         case SYNTH_PAGE_LFO:
             for (uint8_t i = 0; i < page.knobCount; ++i) {
-                drawKnobRow(canvas, pal, state, trIdx, page.knobs[i].id, 53 + i * 16, 136, 34,
+                drawKnobRow(canvas, pal, state, trIdx, page.knobs[i], 53 + i * 16, 136, 34,
                             true, focus == i, tr.p[P_LFO_DEPTH] > 0.0f ? rowCols[i] : pal.border);
             }
             drawLfoGraph(canvas, pal, 150, 51, 84, 65, static_cast<uint8_t>(tr.p[P_LFO_SHAPE]),
@@ -361,7 +347,7 @@ void synthOnDraw(PondCanvas& canvas, const UiPalette& pal,
         case SYNTH_PAGE_FX:
             // Two sends for this track, then the settings shared by all tracks
             for (uint8_t i = 0; i < page.knobCount; ++i) {
-                drawKnobRow(canvas, pal, state, trIdx, page.knobs[i].id, (i < 2 ? 50 : 54) + i * 13, 150, 40,
+                drawKnobRow(canvas, pal, state, trIdx, page.knobs[i], (i < 2 ? 50 : 54) + i * 13, 150, 40,
                             true, focus == i, i < 2 ? tCol : rowCols[i]);
             }
             canvas.drawFastHLine(4, 76, SCREEN_W - 8, pal.border);

@@ -10,6 +10,7 @@
 
 #include "daw_types.h"
 #include "audio_engine.h"
+#include "input_frame.h"
 
 namespace pond {
 namespace actions {
@@ -19,6 +20,12 @@ void showToast(DawState& state, const char* msg, uint32_t durationMs = 1100);
 
 /** @brief Sends `noteOff` for every currently held live key in `state.pressedNotes[]`. */
 void releaseAllNotes(DawState& state, AudioEngine& audio);
+
+/** @brief Moves the keyboard octave (C1..C6). */
+void shiftOctave(DawState& state, AudioEngine& audio, int delta);
+
+/** @brief Plays (and live-records) the selected track with the letter keys, as a piano or drum pads. */
+void playKeyboard(DawState& state, AudioEngine& audio, const InputFrame& in);
 
 /** @brief Maps a lower-case QWERTY key (`z..m`, `q..p` + accidentals) to MIDI note (1..127), or -1. */
 int mapMelodicKeyToMidi(char c, int8_t octave);
