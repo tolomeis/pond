@@ -1792,6 +1792,7 @@ void AudioEngine::audioTaskLoop() {
 }
 #else
 void AudioEngine::renderStereoFrames(int16_t* outStereo, uint32_t frameCount) {
+    static_assert(AMY_NCHANS == 2, "this is the Cardputer's mono AMY; see cmake/pond_core.cmake");
     uint32_t produced = 0;
 
     // 1. Flush any leftover stereo frames from the previous 128-frame AMY block
