@@ -9,6 +9,7 @@
 #include "audio_engine.h"
 #include "boot_splash.h"
 #include "daw_types.h"
+#include "daw_actions.h"
 #include "gui_manager.h"
 #include "input_manager.h"
 #include "midi_manager.h"
@@ -60,7 +61,7 @@ int main(int argc, char** argv) {
     pond::platform::linuxSetVerbose(verbose);
     if (verbose) fprintf(stderr, "[Pond] Booting desktop build (LVGL 9 + AMY)...\n");
 
-    // 1. Load default 4 tracks + 8-bar Time Vortex demo groove
+    // 1. Load the built-in demo
     pond::initDefaultDawState(gDaw);
     pond::settings::load(gDaw);
 
@@ -87,6 +88,7 @@ int main(int argc, char** argv) {
 
     // 4. Start AMY synth + real-time miniaudio stereo output
     if (verbose) fprintf(stderr, "[Pond] Starting AudioEngine (AMY + miniaudio)...\n");
+    pond::actions::ensureFx(gDaw, gAudio); // The demo uses effects
     bool audioOk = gAudio.begin(gDaw);
     if (verbose) {
         fprintf(stderr, "[Pond] audioOk=%d bootStage=%u\n",

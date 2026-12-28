@@ -459,16 +459,8 @@ void onNewBlankSong(void* rawCtx) {
 void onReloadDemo(void* rawCtx) {
     auto* ctx = static_cast<MenuContext*>(rawCtx);
     DawState& st = *ctx->state;
-    for (uint8_t p = 0; p < NUM_PATTERNS; ++p) {
-        st.editBank.slots[p] = Pattern{};
-    }
-    st.currentEditPattern = 0;
-    st.currentPlayPattern = 0;
-    st.queuedPattern = -1;
-    st.loopSinglePattern = false;
     initDefaultDawState(st);
-    snprintf(st.projectName, sizeof(st.projectName), "timevortex");
-    startNewSong(st, "Time Vortex");
+    snprintf(st.songAuthor, sizeof(st.songAuthor), "%s", st.userName);
     actions::pushFullState(st, *ctx->audio);
     actions::showToast(st, "DEMO LOADED", 900);
 }

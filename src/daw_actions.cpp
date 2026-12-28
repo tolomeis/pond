@@ -267,7 +267,8 @@ void recordMotion(DawState& state, const AudioEngine& audio, uint8_t track, uint
     writeMotion(state, pattern, step, track, param);
 }
 
-/** Allocates delay/reverb memory if any knob, LFO or motion lane can feed that effect. */
+} // namespace
+
 void ensureFx(DawState& state, AudioEngine& audio) {
     auto feeds = [&](ParamId send) {
         auto lfoFeeds = [&](const TrackConfig& tr) { return LFO_DEST_PARAM[static_cast<int>(tr.p[P_LFO_DEST])] == send; };
@@ -285,8 +286,6 @@ void ensureFx(DawState& state, AudioEngine& audio) {
         showToast(state, "NOT ENOUGH RAM FOR FX", 1500);
     }
 }
-
-} // namespace
 
 void setParam(DawState& state, AudioEngine& audio, uint8_t track, ParamId id, float value, bool fromMidi) {
     value = clampParam(id, value);

@@ -45,6 +45,9 @@ int mapMidiNoteToDrumLane(uint8_t midiNote);
 void recordLiveNote(DawState& state, AudioEngine& audio, uint8_t track,
                     uint8_t midiNote, bool accent, int drumLaneOverride = -1);
 
+/** @brief Allocates delay/reverb memory if any knob, LFO or motion lane can feed that effect. */
+void ensureFx(DawState& state, AudioEngine& audio);
+
 /**
  * @brief Sets any track/global parameter from any source (keys, MIDI CC, later GPIO knobs).
  *

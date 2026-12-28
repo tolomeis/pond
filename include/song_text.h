@@ -77,5 +77,11 @@ private:
     char _line[256];
 };
 
+/** @brief Puts parsed patterns, arrangement, tempo and title into `state`, ready to edit. */
+void applyPatterns(DawState& state, const Song& song, const PatternBank& bank, const char* fileName);
+
+/** @brief Puts parsed engines, knobs and effects into `state`. */
+void applySounds(DawState& state, const Song& song);
+
 } // namespace songtext
 } // namespace pond

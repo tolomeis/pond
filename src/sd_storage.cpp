@@ -321,13 +321,7 @@ LoadResult loadProject(DawState& state, AudioEngine& audio, const char* name, ui
     if (!parts) return LOAD_NOT_SONG;
 
     if (parts & songtext::PART_PATTERNS) {
-        state.editBank = bank;
-        int first = -1;
-        for (int p = NUM_PATTERNS - 1; p >= 0; --p) if (bank.slots[p].enabled) first = p;
-        if (first < 0) {
-            first = 0;
-            state.editBank.slots[0].enabled = true;
-        }
+        songtext::applyPatterns(state, song, bank, cleanName);
         if (!(parts & songtext::PART_SOUNDS)) {
             // The current sounds stay: drop recorded moves of knobs that another engine had there
             for (Pattern& pat : state.editBank.slots) {
@@ -337,24 +331,8 @@ LoadResult loadProject(DawState& state, AudioEngine& audio, const char* name, ui
                 }
             }
         }
-        state.bpm = song.bpm;
-        state.swingPct = song.swing;
-        const bool arranged = bank.playsSong();
-        state.loopSinglePattern = !arranged && song.loopPattern >= 0;
-        state.currentPlayPattern = arranged ? bank.rows[0].pattern
-                                 : static_cast<uint8_t>(state.loopSinglePattern ? song.loopPattern : first);
-        state.songCursor = state.songField = 0;
-        state.currentEditPattern = state.currentPlayPattern;
-        state.queuedPattern = -1;
-        memcpy(state.songTitle, song.title, sizeof(state.songTitle));
-        memcpy(state.songAuthor, song.author, sizeof(state.songAuthor));
-        memcpy(state.songLicense, song.license, sizeof(state.songLicense));
-        snprintf(state.projectName, sizeof(state.projectName), "%s", cleanName);
     }
-    if (parts & songtext::PART_SOUNDS) {
-        for (int t = 0; t < NUM_TRACKS; ++t) state.tracks[t] = song.tracks[t];
-        memcpy(state.globals, song.globals, sizeof(state.globals));
-    }
+    if (parts & songtext::PART_SOUNDS) songtext::applySounds(state, song);
     if (parts & songtext::PART_MIDI) {
         for (int t = 0; t < NUM_TRACKS; ++t) {
             state.midi.trackRoute[t] = song.midi.trackRoute[t];

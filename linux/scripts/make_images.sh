@@ -11,6 +11,10 @@ trap 'rm -rf "${TMP}"' EXIT
 cmake -S "${ROOT}/linux" -B "${BUILD}" -DCMAKE_BUILD_TYPE=Release >/dev/null
 cmake --build "${BUILD}" --target pond-images -j"$(nproc)" >/dev/null
 mkdir -p "${TMP}/songs" "${OUT}"
+# The pictures show this song. It is not in the repository: put your own copy, or another song, there
+SONG="${ROOT}/songs/timevortex.pnd"
+[[ -f "${SONG}" ]] || { echo "Missing ${SONG}" >&2; exit 1; }
+cp "${SONG}" "${TMP}/songs/"
 "${BUILD}/pond-images" "${TMP}" 2>/dev/null
 
 python3 - "${TMP}" "${OUT}" <<'PY'

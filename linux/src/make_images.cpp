@@ -32,6 +32,7 @@ using namespace pond;
 namespace {
 
 DawState gState;
+DawState gStart; // Time Vortex as loaded, for the tour
 AudioEngine gAudio;
 InputManager gInput;
 GuiManager gGui;
@@ -286,7 +287,7 @@ void pictures() {
 void tour() {
     gRaw.esc = true;
     press();
-    initDefaultDawState(gState);
+    gState = gStart;
     actions::pushFullState(gState, gAudio);
     run(300);
 
@@ -453,6 +454,8 @@ int main(int argc, char** argv) {
     storage::initSd();
     gAudio._initialized = true;
     gAudio.initAmy();
+    if (storage::loadProject(gState, gAudio, "timevortex") != storage::LOAD_OK) return 1;
+    gStart = gState;
     run(300);
 
     pictures();

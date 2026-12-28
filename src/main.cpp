@@ -32,6 +32,7 @@
 #include <SD.h>
 
 #include "daw_types.h"
+#include "daw_actions.h"
 #include "audio_engine.h"
 #include "input_manager.h"
 #include "midi_manager.h"
@@ -110,6 +111,7 @@ void setup() {
     M5Cardputer.Display.setTextColor(TFT_DARKGREY);
     M5Cardputer.Display.drawString(bootLine, pond::SCREEN_W / 2, 114);
 
+    pond::actions::ensureFx(gDaw, gAudio); // The demo uses effects
     bool audioOk = gAudio.begin(gDaw);
     if (!guiOk || !audioOk) {
         char errLine[40];
