@@ -85,8 +85,8 @@ public:
     /** @brief Mutes or unmutes a track (silencing any held sequencer note if muted). */
     void setTrackMute(uint8_t track, bool muted);
 
-    /** @brief Sets any track or global parameter (`track` is ignored for globals). */
-    void setParam(uint8_t track, ParamId id, float value);
+    /** @brief Sets any track or global parameter (`track` is ignored for globals). `quiet` = never sent as a CC. */
+    void setParam(uint8_t track, ParamId id, float value, bool quiet = false);
 
     /** @brief Returns a melodic track's `PF_FILTER` or `PF_ADSR` group to its factory patch sound. */
     void resetParams(uint8_t track, uint8_t group);
@@ -232,6 +232,9 @@ private:
     /** @brief Silences (AMY + external) every track whose MIDI route/channel or OUT flags just changed. */
     void releaseReroutedTracks();
 
+    /** @brief Sends the CCs of `track` whose knob or automation moved. `target` holds the automated values in `mask`. */
+    void sendMovedCcs(uint8_t track, const float* target, uint32_t mask);
+
     /** @brief Enqueues a raw 1..3-byte MIDI message into `_midiOutQueue` (non-blocking). */
     void pushMidiOut(uint8_t len, uint8_t b0, uint8_t b1 = 0, uint8_t b2 = 0, uint8_t ports = MIDI_PORT_BOTH);
 
@@ -287,6 +290,7 @@ private:
     std::atomic<uint8_t> _midiOutFlags{0};   ///< Active `MidiOutFlags` bitmask (seq notes, live notes, clock).
     std::atomic<uint32_t> _midiTrackMap{0};  ///< Bit-packed per-track `(ports<<6)|(route<<4)|ch` (8 bits per track).
     uint8_t _appliedMidiFlags = 0;           ///< Audio-thread copy of `_midiOutFlags` as of the last block.
+    uint8_t _ccSent[NUM_TRACKS][CC_PARAM_COUNT]; ///< Last value the other gear knows per knob, or 0xFF.
     uint32_t _appliedMidiMap = 0;            ///< Audio-thread copy of `_midiTrackMap` as of the last block.
     bool _initialized = false;               ///< True once `begin()` has initialized the engine.
 #ifndef POND_PLATFORM_LINUX

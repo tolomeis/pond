@@ -56,6 +56,8 @@ static AudioEngine* sEngine = nullptr; // AMY's bus hook has no user pointer
 
 static constexpr uint32_t paramBit(uint8_t id) { return 1UL << id; }
 static constexpr uint32_t FILTER_KNOBS = paramBit(P_CUTOFF) | paramBit(P_RESONANCE);
+static constexpr uint8_t CC_UNKNOWN = 0xFF;
+static uint8_t ccValue(float v) { return static_cast<uint8_t>(v <= 0.0f ? 0 : v >= 1.0f ? 127 : v * 127.0f + 0.5f); }
 static_assert(TRACK_PARAM_COUNT <= 32, "_modMask holds one bit per track parameter");
 
 /**
@@ -155,6 +157,7 @@ bool AudioEngine::begin(const DawState& initialState) {
 
     _cmdQueue.clear();
     _midiOutQueue.clear();
+    memset(_ccSent, CC_UNKNOWN, sizeof(_ccSent));
     _midiOutFlags.store(midiConfigToOutFlags(initialState.midi), std::memory_order_relaxed);
     _midiTrackMap.store(packMidiTrackMap(initialState.midi), std::memory_order_relaxed);
     _appliedMidiFlags = _midiOutFlags.load(std::memory_order_relaxed);
@@ -380,6 +383,7 @@ void AudioEngine::releaseReroutedTracks() {
     }
     _appliedMidiFlags = flags;
     _appliedMidiMap = map;
+    memset(_ccSent, CC_UNKNOWN, sizeof(_ccSent));
 }
 
 void AudioEngine::setMasterVolume(float vol) {
@@ -424,9 +428,10 @@ void AudioEngine::setTrackMute(uint8_t track, bool muted) {
     sendCmd(c);
 }
 
-void AudioEngine::setParam(uint8_t track, ParamId id, float value) {
+void AudioEngine::setParam(uint8_t track, ParamId id, float value, bool quiet) {
     AudioCmd c = {};
     c.type = CMD_SET_PARAM;
+    c.synth = quiet ? 1 : 0;
     c.paramA = track;
     c.paramB = static_cast<uint16_t>(id);
     c.value = value;
@@ -956,6 +961,7 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
             EngineType eng = static_cast<EngineType>((cmd.paramB >> 8) & 0xFF);
             uint8_t patch = static_cast<uint8_t>(cmd.paramB & 0xFF);
             configureSynthTrack(tr, eng, patch);
+            if (tr < NUM_TRACKS) memset(_ccSent[tr], CC_UNKNOWN, sizeof(_ccSent[tr]));
             break;
         }
         case CMD_SKIP_STEP_ONCE: {
@@ -1036,6 +1042,11 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
         }
         case CMD_SET_PARAM:
             setParamValue(cmd.paramA, static_cast<uint8_t>(cmd.paramB), cmd.value);
+            if (cmd.synth && cmd.paramA < NUM_TRACKS) {
+                for (int i = 0; i < CC_PARAM_COUNT; ++i) {
+                    if (CC_PARAMS[i].param == cmd.paramB) _ccSent[cmd.paramA][i] = ccValue(cmd.value);
+                }
+            }
             break;
         case CMD_RESET_PARAMS: {
             const uint8_t t = cmd.paramA;
@@ -1116,6 +1127,25 @@ bool AudioEngine::motionValue(const MotionLane& lane, float& out) const {
     return true;
 }
 
+void AudioEngine::sendMovedCcs(uint8_t track, const float* target, uint32_t mask) {
+    if (!(_midiOutFlags.load(std::memory_order_relaxed) & MIDI_FLAG_CC_OUT) || midiRouteForTrack(track) == ROUTE_INT) return;
+    for (int i = 0; i < CC_PARAM_COUNT; ++i) {
+        const uint8_t id = CC_PARAMS[i].param;
+        if (track >= NUM_MELODIC_TRACKS && (paramDef(id).flags & PF_MELODIC)) continue;
+        const bool automated = (mask & paramBit(id)) != 0;
+        const uint8_t v = ccValue(automated ? target[id] : baseValue(track, id));
+        uint8_t& sent = _ccSent[track][i];
+        if (v == sent) continue;
+        if (sent == CC_UNKNOWN && !automated) { // A new sound: only movements are sent, not where its knobs start
+            sent = v;
+            continue;
+        }
+        if (_midiOutQueue.size() > 64) return; // Leave room for notes; retried on the next tick
+        pushMidiOut(3, static_cast<uint8_t>(0xB0U | midiChannelForTrack(track)), CC_PARAMS[i].cc, v, midiPortsForTrack(track));
+        sent = v;
+    }
+}
+
 void AudioEngine::tickModulation() {
     for (uint8_t t = 0; t < NUM_TRACKS; ++t) {
         const float beats = LFO_RATE_BEATS[static_cast<int>(_tracks[t].p[P_LFO_RATE])];
@@ -1141,6 +1171,7 @@ void AudioEngine::tickModulation() {
             if (motionValue(lane, target[lane.param])) mask |= paramBit(lane.param);
         }
     }
+    sendMovedCcs(t, target, mask); // Before the LFO, which would flood a serial cable
     const float depth = (mask & paramBit(P_LFO_DEPTH)) ? target[P_LFO_DEPTH] : _tracks[t].p[P_LFO_DEPTH];
     if (depth > 0.0f) {
         const uint8_t id = LFO_DEST_PARAM[static_cast<int>(_tracks[t].p[P_LFO_DEST])];

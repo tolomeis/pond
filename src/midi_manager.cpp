@@ -56,19 +56,11 @@ void sendUsbPacket(const uint8_t* data, uint8_t len) {
 
 /** Standard MIDI CC numbers -> Pond parameters. */
 ParamId paramForCc(uint8_t cc) {
-    switch (cc) {
-        case 7:  return P_VOLUME;
-        case 1:                      // Mod wheel
-        case 74: return P_CUTOFF;    // Brightness
-        case 71: return P_RESONANCE;
-        case 73: return P_ENV_ATTACK;
-        case 75: return P_ENV_DECAY;
-        case 72: return P_ENV_RELEASE;
-        case 77: return P_LFO_DEPTH; // Vibrato depth
-        case 91: return P_REVERB_SEND;
-        case 94: return P_DELAY_SEND;
-        default: return P_NONE;
+    if (cc == 1) return P_CUTOFF; // Mod wheel
+    for (const CcParam& c : CC_PARAMS) {
+        if (c.cc == cc) return c.param;
     }
+    return P_NONE;
 }
 
 MidiInMode inModeOf(const DawState& state, MidiPort port) {
@@ -359,7 +351,7 @@ void MidiManager::handleChannelMessage(MidiPort port, uint8_t status, uint8_t d0
                 break;
             }
             const ParamId param = paramForCc(d0);
-            if (param != P_NONE) actions::setParam(state, audio, trIdx, param, norm);
+            if (param != P_NONE) actions::setParam(state, audio, trIdx, param, norm, true);
             break;
         }
 

@@ -157,6 +157,13 @@ extern const ParamId LFO_DEST_PARAM[LFO_DEST_COUNT] = {
 };
 extern const float DELAY_TIME_BEATS[DELAY_TIME_COUNT] = {0.25f, 1.0f / 3.0f, 0.5f, 0.75f, 1.0f};
 
+// The usual General MIDI 2 meanings. 94 is the delay send on Roland GS gear.
+const CcParam CC_PARAMS[CC_PARAM_COUNT] = {
+    {7, P_VOLUME},       {74, P_CUTOFF},     {71, P_RESONANCE},
+    {73, P_ENV_ATTACK},  {75, P_ENV_DECAY},  {72, P_ENV_RELEASE},
+    {77, P_LFO_DEPTH},   {91, P_REVERB_SEND}, {94, P_DELAY_SEND},
+};
+
 const ParamDef& paramDef(uint8_t id) {
     return isGlobalParam(id) ? GLOBAL_DEFS[id - P_GLOBAL_FIRST]
                              : TRACK_DEFS[isTrackParam(id) ? id : 0];

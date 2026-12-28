@@ -75,6 +75,14 @@ struct ParamDef {
     const char* const* labels; ///< Enum option names
 };
 
+/** @brief A MIDI controller number and the knob it stands for, both for incoming and outgoing CCs. */
+struct CcParam {
+    uint8_t cc;
+    ParamId param;
+};
+static constexpr int CC_PARAM_COUNT = 9;
+extern const CcParam CC_PARAMS[CC_PARAM_COUNT];
+
 inline bool isTrackParam(uint8_t id) { return id < TRACK_PARAM_COUNT; }
 inline bool isGlobalParam(uint8_t id) { return id >= P_GLOBAL_FIRST && id < P_GLOBAL_END; }
 

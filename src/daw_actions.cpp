@@ -288,7 +288,7 @@ void ensureFx(DawState& state, AudioEngine& audio) {
 
 } // namespace
 
-void setParam(DawState& state, AudioEngine& audio, uint8_t track, ParamId id, float value) {
+void setParam(DawState& state, AudioEngine& audio, uint8_t track, ParamId id, float value, bool fromMidi) {
     value = clampParam(id, value);
     if (isGlobalParam(id)) {
         state.globals[id - P_GLOBAL_FIRST] = value;
@@ -307,7 +307,7 @@ void setParam(DawState& state, AudioEngine& audio, uint8_t track, ParamId id, fl
     state.dirty = true;
     recordMotion(state, audio, track, id);
     if (flags & (PF_FX | PF_LFO)) ensureFx(state, audio);
-    audio.setParam(track, id, value);
+    audio.setParam(track, id, value, fromMidi);
 }
 
 void nudgeParam(DawState& state, AudioEngine& audio, uint8_t track, ParamId id, int dir, bool fine) {
@@ -444,7 +444,7 @@ void pushFullState(DawState& state, AudioEngine& audio) {
             if ((flags & PF_FILTER) && !tr.filterOverride) continue; // Keep the factory patch sound
             if ((flags & PF_ADSR) && !tr.adsrOverride) continue;
             if ((flags & PF_OSC) && !isNativeEngine(tr.engine)) continue;
-            audio.setParam(t, static_cast<ParamId>(id), tr.p[id]);
+            audio.setParam(t, static_cast<ParamId>(id), tr.p[id], true);
         }
         audio.setTrackMute(t, tr.muted);
     }

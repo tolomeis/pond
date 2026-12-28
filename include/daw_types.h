@@ -138,7 +138,8 @@ enum MidiOutFlags : uint8_t {
     MIDI_FLAG_NONE      = 0x00,
     MIDI_FLAG_OUT_SEQ   = 0x01,  ///< Emit sequencer Note On / Note Off messages
     MIDI_FLAG_OUT_LIVE  = 0x02,  ///< Emit live keyboard/pad Note On / Note Off messages
-    MIDI_FLAG_CLOCK_OUT = 0x04   ///< Emit 24 PPQN MIDI Clock (0xF8) + Start/Stop
+    MIDI_FLAG_CLOCK_OUT = 0x04,  ///< Emit 24 PPQN MIDI Clock (0xF8) + Start/Stop
+    MIDI_FLAG_CC_OUT    = 0x08   ///< Emit knob turns and automation as CCs
 };
 
 /** @brief Compact raw MIDI message transferred wait-free from Audio -> UI for UART/USB TX. */
@@ -167,6 +168,7 @@ struct MidiConfig {
     bool usbMidi            = true;          ///< Enable class-compliant USB-C MIDI Device (PC/Mac/iPad/phone)
     bool inRec              = true;          ///< Quantized Live REC from MIDI IN when REC is armed
     bool inCc               = true;          ///< Map MIDI CC (Cutoff/Res/ADSR/Vol) & Program Change
+    bool outCc              = false;         ///< Send knob turns and automation as CCs
     bool softThru           = false;         ///< Forward incoming MIDI IN messages straight to TX / SAM2695
 
     // Per-track MIDI OUT routing (T1 LEAD, T2 BASS, T3 KEYS, T4 808)
@@ -202,6 +204,7 @@ inline uint8_t midiConfigToOutFlags(const MidiConfig& m) {
     if (m.outMode == MIDI_OUT_SEQ  || m.outMode == MIDI_OUT_BOTH) flags |= MIDI_FLAG_OUT_SEQ;
     if (m.outMode == MIDI_OUT_LIVE || m.outMode == MIDI_OUT_BOTH) flags |= MIDI_FLAG_OUT_LIVE;
     if (m.clockMode == MIDI_CLK_SEND)                             flags |= MIDI_FLAG_CLOCK_OUT;
+    if (m.outCc)                                                  flags |= MIDI_FLAG_CC_OUT;
     return flags;
 }
 

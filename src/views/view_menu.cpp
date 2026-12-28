@@ -306,6 +306,18 @@ void setMidiInCc(void* rawCtx, int32_t v) {
     actions::showToast(*ctx->state, ctx->state->midi.inCc ? "MIDI CC/PC: ON" : "MIDI CC/PC: OFF", 700);
 }
 
+int32_t getMidiOutCc(void* rawCtx) {
+    return static_cast<MenuContext*>(rawCtx)->state->midi.outCc ? 1 : 0;
+}
+void setMidiOutCc(void* rawCtx, int32_t v) {
+    auto* ctx = static_cast<MenuContext*>(rawCtx);
+    ctx->state->midi.outCc = (v != 0);
+    if (ctx->audio) {
+        ctx->audio->setMidiOutFlags(midiConfigToOutFlags(ctx->state->midi));
+    }
+    actions::showToast(*ctx->state, ctx->state->midi.outCc ? "KNOBS OUT: ON" : "KNOBS OUT: OFF", 700);
+}
+
 int32_t getMidiSoftThru(void* rawCtx) {
     return static_cast<MenuContext*>(rawCtx)->state->midi.softThru ? 1 : 0;
 }
@@ -337,6 +349,7 @@ static const ui::MenuItem kMidiItems[] = {
     {"MIDI Out",      ui::MENU_ENUM,   0, MIDI_OUT_COUNT - 1, 1, MIDI_OUT_LABELS, nullptr, getMidiOutMode,   setMidiOutMode,   nullptr},
     {"USB MIDI",      ui::MENU_TOGGLE, 0, 1,                  1, nullptr,         nullptr, getMidiUsb,       setMidiUsb,       nullptr},
     {"Clock Out",     ui::MENU_ENUM,   0, MIDI_CLK_COUNT - 1, 1, MIDI_CLK_LABELS, nullptr, getMidiClockMode, setMidiClockMode, nullptr},
+    {"CC Out",        ui::MENU_TOGGLE, 0, 1,                  1, nullptr,         nullptr, getMidiOutCc,     setMidiOutCc,     nullptr},
     {"In -> Rec",     ui::MENU_TOGGLE, 0, 1,                  1, nullptr,         nullptr, getMidiInRec,     setMidiInRec,     nullptr},
     {"In CC/PC",      ui::MENU_TOGGLE, 0, 1,                  1, nullptr,         nullptr, getMidiInCc,      setMidiInCc,      nullptr},
     {"Soft Thru",     ui::MENU_TOGGLE, 0, 1,                  1, nullptr,         nullptr, getMidiSoftThru,  setMidiSoftThru,  nullptr},

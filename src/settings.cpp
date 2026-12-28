@@ -29,6 +29,7 @@ struct Saved {
     uint8_t program[NUM_TRACKS]; // 0 = off, 1..128
     char userName[SONG_AUTHOR_LEN];
     uint8_t saveParts;
+    uint8_t outCc;
 };
 
 Saved gSaved; // What flash holds
@@ -58,6 +59,7 @@ Saved pack(const DawState& s) {
     }
     snprintf(d.userName, sizeof(d.userName), "%s", s.userName);
     d.saveParts = s.saveParts;
+    d.outCc = m.outCc;
     return d;
 }
 
@@ -75,6 +77,7 @@ void unpack(const Saved& d, DawState& s) {
     m.inRec = d.inRec != 0;
     m.inCc = d.inCc != 0;
     m.softThru = d.softThru != 0;
+    m.outCc = d.outCc != 0;
     for (int t = 0; t < NUM_TRACKS; ++t) {
         if (d.route[t] < ROUTE_COUNT) m.trackRoute[t] = static_cast<TrackOutRoute>(d.route[t]);
         m.trackOutCh[t] = d.channel[t] & 0x0FU;

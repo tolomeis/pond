@@ -326,12 +326,13 @@ Pond speaks MIDI over **USB-C**, where it appears on a computer as "Pond", and o
 | Serial In, USB In | `ACTIVE` plays the active track, `T1` to `T4` always the same one, `MULTI` picks it by channel: 1, 2, 3 and 10 |
 | MIDI Out | Send the sequencer (`SEQ`), what you play (`LIVE`), or `BOTH`. Off at first |
 | Clock Out | Makes other gear follow Pond's tempo. Pond can't follow an outside clock yet |
+| CC Out | Send knob turns and automation to other gear, for every track that isn't `INT`. LFO movement stays inside Pond. Off at first |
 | In -> Rec | Record incoming notes when recording is armed |
 | In CC/PC | Let a controller move knobs and change sounds |
 | Soft Thru | Pass incoming MIDI on to the output |
 | Track Routing | For each track: play inside Pond (`INT`), only on other gear (`EXT`) or `BOTH`, plus port, channel and program |
 
-Controllers: `7` volume, `1` and `74` cutoff, `71` resonance, `73` attack, `75` decay, `72` release, `77` LFO depth, `91` reverb, `94` delay.
+Controllers, in and out: `7` volume, `74` cutoff, `71` resonance, `73` attack, `75` decay, `72` release, `77` LFO depth, `91` reverb, `94` delay. The mod wheel (`1`) also moves the cutoff, but is never sent.
 
 ## When something is wrong
 

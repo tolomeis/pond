@@ -51,7 +51,7 @@ void recordLiveNote(DawState& state, AudioEngine& audio, uint8_t track,
  * Clamps, updates `state`, tells the audio engine, allocates effect memory when first needed, and
  * motion-records the change while REC is armed and the transport runs.
  */
-void setParam(DawState& state, AudioEngine& audio, uint8_t track, ParamId id, float value);
+void setParam(DawState& state, AudioEngine& audio, uint8_t track, ParamId id, float value, bool fromMidi = false);
 
 /** @brief Moves a parameter one key press up/down (`fine` = smaller step) and shows its value. */
 void nudgeParam(DawState& state, AudioEngine& audio, uint8_t track, ParamId id, int dir, bool fine);

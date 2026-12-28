@@ -49,6 +49,11 @@ public:
         return true;
     }
 
+    /** @brief Items waiting, as seen by the producer thread (the consumer may already have taken some). */
+    size_t size() const {
+        return (_head.load(std::memory_order_relaxed) - _tail.load(std::memory_order_acquire)) & MASK;
+    }
+
 private:
     static constexpr size_t MASK = Capacity - 1U;
     T _buf[Capacity] = {};
