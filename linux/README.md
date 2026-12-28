@@ -27,10 +27,12 @@ cmake --build linux/build -j$(nproc)
 ## 3. Package as Portable AppImage
 
 ```bash
-chmod +x linux/scripts/build_appimage.sh
-./linux/scripts/build_appimage.sh
-./Pond-x86_64.AppImage
+sudo apt install -y bubblewrap curl
+make appimage
+./linux/Pond-x86_64.AppImage
 ```
+
+One file that runs on Linux systems from 2022 on (Ubuntu 22.04, Debian 12, Fedora 36 or newer), with nothing to install. The script builds Pond inside Ubuntu 22.04, which it unpacks in `linux/build-appimage`, so the result doesn't depend on your own system. The first run downloads about 200 MB and takes a few minutes. Delete that folder to start from scratch.
 
 ## 4. Desktop Keyboard Shortcuts
 All Cardputer ADV keys work 1:1 (including `, / ; .` one-handed navigation and polyphonic `Z..M` / `Q..P` piano chords), plus native PC keys without needing `Fn`:

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Pond
+Comment=Pocket groovebox and synthesizer
+Exec=pond-desktop
+Icon=pond
+Categories=AudioVideo;Audio;Music;
+Terminal=false

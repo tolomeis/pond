@@ -70,7 +70,7 @@ monitor:
 all: desktop cardputer
 
 clean-desktop clean:
-	rm -rf $(LINUX_BUILD) $(LINUX_DEBUG_BUILD)
+	rm -rf $(LINUX_BUILD) $(LINUX_DEBUG_BUILD) linux/build-appimage/pond
 
 clean-esp32:
 	"$(PIO)" run -e m5stack-cardputer -t clean
