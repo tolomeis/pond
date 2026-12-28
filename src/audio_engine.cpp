@@ -638,6 +638,8 @@ void AudioEngine::configureSynthTrack(uint8_t track, EngineType engine, uint8_t 
  */
 void AudioEngine::initAmy() {
     _telemetry.bootStage = 1;
+    _telemetry.live = _eff;
+    _telemetry.liveMask = _modMask;
 
     amy_config_t cfg = amy_default_config();
     cfg.audio = AMY_AUDIO_IS_NONE;

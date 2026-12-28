@@ -173,9 +173,17 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
     // =========================================================================
     // ACTIVE VIEW DISPATCH (via Flash-resident `ViewDef` table)
     // =========================================================================
-    const ViewDef& vdef = getViewDef(state.view);
-    if (vdef.onInput) {
-        vdef.onInput(state, audio, in);
+    // Ctrl+Up / Ctrl+Down: the pages above and below in this view
+    const bool pageUp = in.ctrl && (in.up || in.keyPressed(';'));
+    const bool pageDown = in.ctrl && (in.down || in.keyPressed('.'));
+    const ViewPage* page = activeSubPage(state);
+    if (pageUp || pageDown) {
+        actions::releaseAllNotes(state, audio);
+        changePage(state, pageDown ? +1 : -1);
+    } else if (page) {
+        page->onInput(state, audio, in);
+    } else {
+        getViewDef(state.view).onInput(state, audio, in);
     }
 
     // Publish any pattern edits atomically to Core 0 via double-buffered swap

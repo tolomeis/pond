@@ -216,6 +216,24 @@ void pictures() {
     set(0, P_REVERB_SEND, 0.25f);
     synth(0, SYNTH_PAGE_FX, 0);
     shot("synth_fx");
+
+    // Draw a filter sweep the way a user would
+    gState.activeTrack = 1;
+    gRaw.ctrl = gRaw.down = true;
+    press();
+    down();
+    enter();
+    for (char c : std::string("1234567898765432")) key(c);
+    down();
+    gState.activeTrack = 0;
+    gState.autoKnob = P_DELAY_SEND;
+    enter();
+    for (char c : std::string("0000000000135973")) key(c);
+    up();
+    gState.autoStep = 8;
+    shot("automation");
+    gRaw.ctrl = gRaw.up = true;
+    press();
     sound(2, ENGINE_ADDITIVE, 1);
     run(200);
     synth(2, SYNTH_PAGE_OSC, 2);

@@ -57,9 +57,12 @@ bool GuiManager::renderIfNeeded(DawState& state, const AudioTelemetry& telemetry
     const ViewDef& vdef = getViewDef(state.view);
 
     bool needFull = state.dirty || stepChanged || playChanged;
-    // The OSC graphs move along with the sound
-    const bool oscPage = state.view == VIEW_SYNTH && state.synthPage == SYNTH_PAGE_OSC;
-    if (animDue && !state.showHelp && (vdef.animCenter || oscPage)) {
+    const ViewPage* page = activeSubPage(state);
+    // The OSC graphs move along with the sound, and knobs with their automation and LFO
+    const uint8_t track = (state.activeTrack < NUM_TRACKS) ? state.activeTrack : 0;
+    const bool synthMoves = state.view == VIEW_SYNTH && !page &&
+                            (state.synthPage == SYNTH_PAGE_OSC || (telemetry.liveMask && telemetry.liveMask[track]));
+    if (animDue && !state.showHelp && (vdef.animCenter || synthMoves)) {
         needFull = true;
     }
 
@@ -83,8 +86,9 @@ bool GuiManager::renderIfNeeded(DawState& state, const AudioTelemetry& telemetry
         drawTopBar(state, telemetry);
         if (state.showHelp) {
             drawHelpOverlay(state);
-        } else if (vdef.onDraw) {
-            vdef.onDraw(_canvas, _pal, state, telemetry);
+        } else {
+            (page ? page->onDraw : vdef.onDraw)(_canvas, _pal, state, telemetry);
+            drawPageDots(state);
         }
         drawBottomStrip(state, telemetry);
         platform::presentFull(_canvas);
@@ -95,6 +99,19 @@ bool GuiManager::renderIfNeeded(DawState& state, const AudioTelemetry& telemetry
         platform::presentStrips(_canvas, 17, 121);
     }
     return true;
+}
+
+/** @brief The top bar's dots, turned vertical: one per page of this view, the current one stretched. */
+void GuiManager::drawPageDots(const DawState& state) {
+    const ViewDef& vdef = getViewDef(state.view);
+    if (vdef.belowCount == 0) return;
+    int y = 69 - (vdef.belowCount * 6 + 12) / 2;
+    for (int i = 0; i <= vdef.belowCount; ++i) {
+        const bool active = (i == state.viewPage[state.view]);
+        const int h = active ? 12 : 2;
+        _canvas.fillRect(SCREEN_W - 3, y, 2, h, active ? _pal.cyan : _pal.muted);
+        y += h + 4;
+    }
 }
 
 void GuiManager::drawTopBar(const DawState& state, const AudioTelemetry& telemetry) {
@@ -115,10 +132,9 @@ void GuiManager::drawTopBar(const DawState& state, const AudioTelemetry& telemet
     // Minimal OP-1 dot pager + underlined active view label
     int tabX = 38;
     for (int i = 0; i < VIEW_COUNT; ++i) {
-        const ViewDef& vd = getViewDef(static_cast<ViewMode>(i));
         bool active = (static_cast<int>(state.view) == i);
         if (active) {
-            const char* lbl = vd.fullName;
+            const char* lbl = pageName(state);
             int len = static_cast<int>(strlen(lbl));
             int lblW = len * 6;
             _canvas.setTextColor(_pal.text);
@@ -191,13 +207,11 @@ void GuiManager::drawTopBar(const DawState& state, const AudioTelemetry& telemet
 }
 
 void GuiManager::drawHelpOverlay(const DawState& state) {
-    const ViewDef& vdef = getViewDef(state.view);
-
     // Clean full-bleed dark/light help sheet (no chunky outer box)
     _canvas.fillRect(0, 17, SCREEN_W, 104, _pal.bg);
 
     char title[40];
-    snprintf(title, sizeof(title), "%s KEYS", vdef.fullName);
+    snprintf(title, sizeof(title), "%s KEYS", pageName(state));
     _canvas.fillRect(4, 21, 2, 10, _pal.cyan);
     _canvas.setTextColor(_pal.text);
     _canvas.drawString(title, 10, 22);

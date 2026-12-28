@@ -7,6 +7,34 @@
 
 namespace pond {
 
+static const ViewPage kBankPages[] = {
+    {
+        "SONG",
+        {
+            "1-8 on END: Add row   BS:Delete d:Dup",
+            "Arrows: Move          [ ]: Change",
+            "Sh+up/down: Move row  ENT: Edit / Mute",
+            "q: From here  l: Play mode  s: Bank"
+        },
+        views::songOnInput,
+        views::songOnDraw
+    }
+};
+
+static const ViewPage kSynthPages[] = {
+    {
+        "AUTO",
+        {
+            ";/. Lane      ,// Step or pattern",
+            "0-9: Draw     [ ]: Change  (Sh: fine)",
+            "ENT: Add lane, step on/off  BS: Clear",
+            "DEL: Remove lane      Ct+up: SYNTH"
+        },
+        views::automationOnInput,
+        views::automationOnDraw
+    }
+};
+
 static const ViewDef kViews[VIEW_COUNT] = {
     {
         VIEW_PLAY,
@@ -20,7 +48,9 @@ static const ViewDef kViews[VIEW_COUNT] = {
         },
         false,
         views::playOnInput,
-        views::playOnDraw
+        views::playOnDraw,
+        nullptr,
+        0
     },
     {
         VIEW_SEQ,
@@ -34,7 +64,9 @@ static const ViewDef kViews[VIEW_COUNT] = {
         },
         false,
         views::seqOnInput,
-        views::seqOnDraw
+        views::seqOnDraw,
+        nullptr,
+        0
     },
     {
         VIEW_DRUM,
@@ -48,7 +80,9 @@ static const ViewDef kViews[VIEW_COUNT] = {
         },
         false,
         views::drumOnInput,
-        views::drumOnDraw
+        views::drumOnDraw,
+        nullptr,
+        0
     },
     {
         VIEW_BANK,
@@ -62,7 +96,9 @@ static const ViewDef kViews[VIEW_COUNT] = {
         },
         false,
         views::bankOnInput,
-        views::bankOnDraw
+        views::bankOnDraw,
+        kBankPages,
+        1
     },
     {
         VIEW_SYNTH,
@@ -72,11 +108,13 @@ static const ViewDef kViews[VIEW_COUNT] = {
             ";/. Pick row   ,// Change (hold)",
             "Z-M / Q-P : Play notes   [/]: Octave",
             "ENT:Page  ' :Engine  BS:Reset page",
-            "REC+PLAY: records knobs  DEL: Clear"
+            "REC+PLAY: records knobs  Ct+down: AUTO"
         },
         false,
         views::synthOnInput,
-        views::synthOnDraw
+        views::synthOnDraw,
+        kSynthPages,
+        1
     },
     {
         VIEW_MIX,
@@ -90,7 +128,9 @@ static const ViewDef kViews[VIEW_COUNT] = {
         },
         true,
         views::mixOnInput,
-        views::mixOnDraw
+        views::mixOnDraw,
+        nullptr,
+        0
     },
     {
         VIEW_MENU,
@@ -104,20 +144,34 @@ static const ViewDef kViews[VIEW_COUNT] = {
         },
         true,
         views::menuOnInput,
-        views::menuOnDraw
+        views::menuOnDraw,
+        nullptr,
+        0
     }
 };
 
-static const char* const kSongHelp[4] = {
-    "1-8 on END: Add row   BS:Delete d:Dup",
-    "Arrows: Move          [ ]: Change",
-    "Sh+up/down: Move row  ENT: Edit / Mute",
-    "q: From here  l: Play mode  s: Bank"
-};
+const ViewPage* activeSubPage(const DawState& state) {
+    const ViewDef& def = getViewDef(state.view);
+    const uint8_t page = state.viewPage[def.id];
+    return (page > 0 && page <= def.belowCount) ? &def.below[page - 1] : nullptr;
+}
+
+const char* pageName(const DawState& state) {
+    const ViewPage* page = activeSubPage(state);
+    return page ? page->name : getViewDef(state.view).fullName;
+}
+
+bool changePage(DawState& state, int delta) {
+    const int to = state.viewPage[state.view] + delta;
+    if (to < 0 || to > getViewDef(state.view).belowCount) return false;
+    state.viewPage[state.view] = static_cast<uint8_t>(to);
+    state.dirty = true;
+    return true;
+}
 
 const char* const* getHelpLines(const DawState& state) {
-    if (state.view == VIEW_BANK && state.bankSongPage) return kSongHelp;
-    return getViewDef(state.view).helpLines;
+    const ViewPage* page = activeSubPage(state);
+    return page ? page->helpLines : getViewDef(state.view).helpLines;
 }
 
 const ViewDef& getViewDef(ViewMode view) {

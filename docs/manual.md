@@ -11,7 +11,7 @@ Pond is a groovebox: four tracks, sixteen steps, eight patterns, and a song made
 - [BANK: patterns](#bank-patterns)
 - [Song page: arrange](#song-page-arrange)
 - [SYNTH: shape the sound](#synth-shape-the-sound)
-- [Recording knob movements](#recording-knob-movements)
+- [Automation: moving knobs](#automation-moving-knobs)
 - [MIX: levels](#mix-levels)
 - [MENU: songs and settings](#menu-songs-and-settings)
 - [MIDI](#midi)
@@ -48,6 +48,7 @@ To start your own song: `Ctrl`+`7` for the menu, then **New Blank**.
 | `Space`, or the G0 button | Play / stop |
 | `Tab`, `Shift`+`Tab` | Next / previous view |
 | `Ctrl`+`1` to `7` | Go to PLAY, SEQ, DRUM, BANK, SYNTH, MIX, MENU |
+| `Ctrl` + up/down | Go to the page above or below, in the views that have dots on the right edge |
 | `Fn`+`1` to `4` | Choose the active track |
 | `-` / `=` | Volume |
 | `Fn`+`-` / `Fn`+`=` | Tempo, 40 to 240 BPM |
@@ -135,7 +136,7 @@ Eight patterns, each with a small picture of what is inside.
 
 <img src="images/song.png" width="480" alt="Song page" />
 
-Press `s` in BANK. Then **type the patterns in order**: `1 1 2 3 3 4`. That is already a song, and `SONG` mode turns on by itself.
+Press `s` in BANK, or `Ctrl`+down. Then **type the patterns in order**: `1 1 2 3 3 4`. That is already a song, and `SONG` mode turns on by itself.
 
 Each row has a pattern, how many times it repeats, a transpose, and four boxes for the tracks. An empty box means that track is silent in that row. The bar at the top is the whole song, with its length in bars and minutes.
 
@@ -238,9 +239,27 @@ Moves a knob by itself, in time with the song. `RATE` goes from 8 bars to 1/32, 
 
 ## Recording knob movements
 
-Arm recording in PLAY with `Enter`, press `Space`, then go to SYNTH and turn a knob. Pond records it step by step into the pattern, up to four knobs per pattern. A red `M` marks tracks that have movements.
+Each pattern can move up to four knobs by itself. In SYNTH you see them move: the bar shows where the knob is now, and a thin white mark where you left it. A red `M` marks tracks that have movements in the pattern being edited.
 
-`Fn`+`Backspace` in SYNTH deletes them, for the active track and the pattern being edited.
+**To record:** arm recording in PLAY with `Enter`, press `Space`, then go to SYNTH and turn a knob.
+
+**To draw:** open the `AUTO` page, below SYNTH. Press `Ctrl`+down, or keep pressing down after the last knob.
+
+<img src="images/automation.png" width="480" alt="AUTO page" />
+
+The four knobs are on the left. The bars are the 16 steps of the chosen one. A step without a bar leaves the knob where you set it.
+
+| Key | What it does |
+| --- | --- |
+| Up / down | Choose the pattern or a knob. Up from the pattern goes back to SYNTH |
+| Left / right | Move between steps, or change the pattern |
+| `0` to `9` | Set the step, from empty to full, and go to the next one. Type `1 2 3 4 5` for a ramp |
+| `[` / `]` | Move the step by 5%, or by 1% with `Shift` |
+| `Enter` | On a `+`: automate the knob chosen with left/right. On a step: turn it on or off |
+| `Backspace` | Clear the step |
+| `Fn`+`Backspace` | Remove the knob from the pattern |
+
+`LIVE` follows the pattern that is playing. As soon as you move to a step or change something, the page stays on that pattern. Choose `LIVE` again to follow.
 
 ## MIX: levels
 

@@ -372,6 +372,36 @@ bool hasMotion(const DawState& state, uint8_t track) {
     return false;
 }
 
+bool canAutomate(const DawState& state, uint8_t track, uint8_t param) {
+    if (!isTrackParam(param) || track >= NUM_TRACKS) return false;
+    const uint8_t flags = paramDef(param).flags;
+    return (flags & PF_MOD) && !((flags & PF_MELODIC) && track >= NUM_MELODIC_TRACKS) &&
+           !((flags & PF_OSC) && !isNativeEngine(state.tracks[track].engine));
+}
+
+void addMotion(DawState& state, AudioEngine& audio, uint8_t pattern, uint8_t lane, uint8_t track, uint8_t param) {
+    MotionLane& l = state.editBank.slots[pattern].motion[lane];
+    l.track = track;
+    l.param = param;
+    memset(l.val, static_cast<int>(state.tracks[track].p[param] * MOTION_SCALE + 0.5f), sizeof(l.val));
+    if (paramDef(param).flags & PF_FX) ensureFx(state, audio);
+    state.patternDirty = true;
+    state.dirty = true;
+}
+
+void setMotionStep(DawState& state, uint8_t pattern, uint8_t lane, uint8_t step, uint8_t val) {
+    state.editBank.slots[pattern].motion[lane].val[step] = val;
+    state.patternDirty = true;
+    state.dirty = true;
+}
+
+void removeMotion(DawState& state, uint8_t pattern, uint8_t lane) {
+    for (auto& latch : state.motionLatch) latch = {};
+    state.editBank.slots[pattern].motion[lane] = MotionLane{};
+    state.patternDirty = true;
+    state.dirty = true;
+}
+
 void clearMotion(DawState& state, uint8_t track) {
     for (auto& latch : state.motionLatch) latch = {};
     const bool had = hasMotion(state, track);
@@ -496,6 +526,7 @@ void commitPatternIfDirty(DawState& state, AudioEngine& audio) {
 void selectEditPattern(DawState& state, uint8_t idx) {
     if (idx >= NUM_PATTERNS) return;
     state.currentEditPattern = idx;
+    state.autoLive = false;
     char msg[24];
     snprintf(msg, sizeof(msg), "EDIT: P%u", idx + 1U);
     showToast(state, msg, 750);

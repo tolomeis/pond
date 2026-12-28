@@ -59,15 +59,25 @@ uint8_t currentPageIndex(const DawState& state) {
 
 const PageDef& currentPage(const DawState& state) { return PAGES[currentPageIndex(state)]; }
 
-void drawKnobRow(PondCanvas& canvas, const UiPalette& pal, const DawState& state, uint8_t track,
+/**
+ * @brief One knob. While automation or the LFO moves it, the bar shows where it really is
+ *        and a mark shows where the knob was left.
+ */
+void drawKnobRow(PondCanvas& canvas, const UiPalette& pal, const DawState& state, const AudioTelemetry& tel, uint8_t track,
                  ParamId id, int y, int w, int labelW, bool active, bool focused, uint16_t col) {
+    constexpr int VALUE_W = 32;
     char val[12];
     const float v = state.param(track, id);
+    const bool live = tel.isLive(track, id);
     const uint8_t engine = state.tracks[track].engine;
     if (active) formatEngineParam(engine, id, v, val, sizeof(val));
     else snprintf(val, sizeof(val), "----");
     ui::drawLabeledParam(canvas, pal, 6, y, w, engineParamName(engine, id), val,
-                         paramNorm(id, v), active, col, focused, labelW, 32);
+                         paramNorm(id, live ? tel.live[track][id] : v), active || live, col, focused, labelW, VALUE_W);
+    if (live && active) {
+        const int barW = w - labelW - VALUE_W - 2; // As in `drawLabeledParam()`
+        canvas.drawFastVLine(6 + labelW + static_cast<int>(v * static_cast<float>(barW - 2) + 0.5f), y, 9, pal.text);
+    }
 }
 
 /**
@@ -176,7 +186,13 @@ void synthOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
     const uint8_t lastRow = static_cast<uint8_t>(ROW_KNOBS + currentPage(state).knobCount - 1);
     if (state.synthRow > lastRow) state.synthRow = lastRow; // The track changed to one with fewer knobs
     if (in.navUp && state.synthRow > 0) --state.synthRow;
-    if (in.navDown && state.synthRow < lastRow) ++state.synthRow;
+    if (in.navDown && state.synthRow == lastRow) {
+        actions::releaseAllNotes(state, audio);
+        state.autoRow = 0;
+        changePage(state, +1);
+        return;
+    }
+    if (in.navDown) ++state.synthRow;
     if (in.navUp || in.navDown) state.dirty = true;
 
     if (state.synthRow >= ROW_KNOBS) {
@@ -237,6 +253,10 @@ void synthOnDraw(PondCanvas& canvas, const UiPalette& pal,
     const uint8_t trIdx = (state.activeTrack < NUM_TRACKS) ? state.activeTrack : 0;
     const TrackConfig& tr = state.tracks[trIdx];
     const uint16_t tCol = trackColor(pal, trIdx);
+
+    // The knobs as they sound right now, for the graphs
+    float now[TRACK_PARAM_COUNT];
+    for (uint8_t id = 0; id < TRACK_PARAM_COUNT; ++id) now[id] = tel.isLive(trIdx, id) ? tel.live[trIdx][id] : tr.p[id];
 
     const uint8_t pageIdx = currentPageIndex(state);
     const bool native = isNativeEngine(tr.engine);
@@ -315,39 +335,39 @@ void synthOnDraw(PondCanvas& canvas, const UiPalette& pal,
         case SYNTH_PAGE_OSC:
             for (uint8_t i = 0; i < page.knobCount; ++i) {
                 // Grey out WIDTH until SHAPE reaches the pulse, and SPEED until something MOVEs
-                const bool idle = (tr.engine == ENGINE_ANALOG) ? (i == 1 && tr.p[P_OSC1] <= SHAPE_SAW)
-                                                              : (i == 5 && tr.p[P_OSC5] <= 0.0f);
-                drawKnobRow(canvas, pal, state, trIdx, page.knobs[i], 50 + i * 11, 128, 34,
+                const bool idle = (tr.engine == ENGINE_ANALOG) ? (i == 1 && now[P_OSC1] <= SHAPE_SAW)
+                                                              : (i == 5 && now[P_OSC5] <= 0.0f);
+                drawKnobRow(canvas, pal, state, tel, trIdx, page.knobs[i], 50 + i * 11, 128, 34,
                             true, focus == i, idle ? pal.border : rowCols[i]);
             }
-            tickGraphClock(&tr.p[P_OSC1], tr.engine == ENGINE_ANALOG, tel.peakL > 0.02f || tel.peakR > 0.02f);
-            if (tr.engine == ENGINE_ANALOG) drawAnalogGraph(canvas, pal, 140, 51, 94, 65, &tr.p[P_OSC1], tCol);
-            else drawAdditiveGraph(canvas, pal, 140, 51, 96, 65, &tr.p[P_OSC1], tCol);
+            tickGraphClock(&now[P_OSC1], tr.engine == ENGINE_ANALOG, tel.peakL > 0.02f || tel.peakR > 0.02f);
+            if (tr.engine == ENGINE_ANALOG) drawAnalogGraph(canvas, pal, 140, 51, 94, 65, &now[P_OSC1], tCol);
+            else drawAdditiveGraph(canvas, pal, 140, 51, 96, 65, &now[P_OSC1], tCol);
             break;
 
         case SYNTH_PAGE_ADSR:
             for (uint8_t i = 0; i < page.knobCount; ++i) {
-                drawKnobRow(canvas, pal, state, trIdx, page.knobs[i], 53 + i * 16, 128, 22,
+                drawKnobRow(canvas, pal, state, tel, trIdx, page.knobs[i], 53 + i * 16, 128, 22,
                             tr.adsrOverride, focus == i, rowCols[i]);
             }
             ui::drawAdsrGraph(canvas, pal, 142, 51, 92, 65,
-                              tr.p[P_ENV_ATTACK], tr.p[P_ENV_DECAY], tr.p[P_ENV_SUSTAIN], tr.p[P_ENV_RELEASE],
+                              now[P_ENV_ATTACK], now[P_ENV_DECAY], now[P_ENV_SUSTAIN], now[P_ENV_RELEASE],
                               tr.adsrOverride, tCol, (focus >= 0) ? focus : static_cast<int8_t>(-1));
             break;
 
         case SYNTH_PAGE_LFO:
             for (uint8_t i = 0; i < page.knobCount; ++i) {
-                drawKnobRow(canvas, pal, state, trIdx, page.knobs[i], 53 + i * 16, 136, 34,
-                            true, focus == i, tr.p[P_LFO_DEPTH] > 0.0f ? rowCols[i] : pal.border);
+                drawKnobRow(canvas, pal, state, tel, trIdx, page.knobs[i], 53 + i * 16, 136, 34,
+                            true, focus == i, now[P_LFO_DEPTH] > 0.0f ? rowCols[i] : pal.border);
             }
-            drawLfoGraph(canvas, pal, 150, 51, 84, 65, static_cast<uint8_t>(tr.p[P_LFO_SHAPE]),
-                         tr.p[P_LFO_DEPTH], tCol);
+            drawLfoGraph(canvas, pal, 150, 51, 84, 65, static_cast<uint8_t>(now[P_LFO_SHAPE]),
+                         now[P_LFO_DEPTH], tCol);
             break;
 
         case SYNTH_PAGE_FX:
             // Two sends for this track, then the settings shared by all tracks
             for (uint8_t i = 0; i < page.knobCount; ++i) {
-                drawKnobRow(canvas, pal, state, trIdx, page.knobs[i], (i < 2 ? 50 : 54) + i * 13, 150, 40,
+                drawKnobRow(canvas, pal, state, tel, trIdx, page.knobs[i], (i < 2 ? 50 : 54) + i * 13, 150, 40,
                             true, focus == i, i < 2 ? tCol : rowCols[i]);
             }
             canvas.drawFastHLine(4, 76, SCREEN_W - 8, pal.border);
@@ -358,8 +378,9 @@ void synthOnDraw(PondCanvas& canvas, const UiPalette& pal,
 
         case SYNTH_PAGE_FILTER:
         default: {
-            const uint8_t type = static_cast<uint8_t>(tr.p[P_FILTER_TYPE]);
-            const bool fltActive = tr.filterOverride && (type != FLT_NONE);
+            const uint8_t type = static_cast<uint8_t>(now[P_FILTER_TYPE]);
+            const bool moving = tel.isLive(trIdx, P_CUTOFF) || tel.isLive(trIdx, P_RESONANCE);
+            const bool fltActive = (tr.filterOverride || moving) && (type != FLT_NONE);
             canvas.setTextColor(focus == 0 ? pal.text : pal.muted);
             canvas.drawString("TYPE", 6, 54);
             if (focus == 0) canvas.drawRect(38, 50, 40, 16, pal.text);
@@ -367,12 +388,12 @@ void synthOnDraw(PondCanvas& canvas, const UiPalette& pal,
                           fltActive ? pal.amber : pal.card,
                           fltActive ? pal.bg : pal.muted,
                           tr.filterOverride ? FILTER_SHORT_NAMES[type] : "PTCH", 6);
-            drawKnobRow(canvas, pal, state, trIdx, P_CUTOFF, 75, 130, 22, tr.filterOverride, focus == 1,
+            drawKnobRow(canvas, pal, state, tel, trIdx, P_CUTOFF, 75, 130, 22, tr.filterOverride, focus == 1,
                         fltActive ? pal.cyan : pal.border);
-            drawKnobRow(canvas, pal, state, trIdx, P_RESONANCE, 96, 130, 22, tr.filterOverride, focus == 2,
+            drawKnobRow(canvas, pal, state, tel, trIdx, P_RESONANCE, 96, 130, 22, tr.filterOverride, focus == 2,
                         fltActive ? pal.coral : pal.border);
             ui::drawFilterCurve(canvas, pal, 144, 51, 90, 65, static_cast<FilterType>(type),
-                                tr.p[P_CUTOFF], tr.p[P_RESONANCE], fltActive, tCol);
+                                now[P_CUTOFF], now[P_RESONANCE], fltActive, tCol);
             break;
         }
     }

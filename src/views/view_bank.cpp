@@ -39,7 +39,15 @@ void nudgeSongField(DawState& state, SongRow& row, int delta) {
     state.dirty = true;
 }
 
+} // namespace
+
 void songOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
+    if (in.plainPressed('s')) {
+        changePage(state, -1);
+        return;
+    }
+    if (in.plainPressed('l')) actions::cyclePlayMode(state, audio);
+
     PatternBank& bank = state.editBank;
     if (state.songCursor > bank.rowCount) state.songCursor = bank.rowCount;
     const bool onEnd = state.songCursor == bank.rowCount;
@@ -207,19 +215,12 @@ void songOnDraw(PondCanvas& canvas, const UiPalette& pal, const DawState& state,
     }
 }
 
-} // namespace
-
 void bankOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
     if (in.plainPressed('s')) {
-        state.bankSongPage = !state.bankSongPage;
-        state.dirty = true;
+        changePage(state, +1);
         return;
     }
     if (in.plainPressed('l')) actions::cyclePlayMode(state, audio);
-    if (state.bankSongPage) {
-        songOnInput(state, audio, in);
-        return;
-    }
 
     // 2x4 grid cursor navigation (P1..P4 on top row, P5..P8 on bottom row)
     uint8_t col = state.bankCursor % 4;
@@ -269,10 +270,6 @@ void bankOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
 
 void bankOnDraw(PondCanvas& canvas, const UiPalette& pal,
                 const DawState& state, const AudioTelemetry& tel) {
-    if (state.bankSongPage) {
-        songOnDraw(canvas, pal, state, tel);
-        return;
-    }
     // Clean top inspector strip (y = 19..30)
     char hdr[48];
     if (state.queuedPattern >= 0) {

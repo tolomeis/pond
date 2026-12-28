@@ -42,6 +42,7 @@ public:
 
 private:
     void drawTopBar(const DawState& state, const AudioTelemetry& telemetry);
+    void drawPageDots(const DawState& state);
     void drawBottomStrip(const DawState& state, const AudioTelemetry& telemetry);
     void drawHelpOverlay(const DawState& state);
 

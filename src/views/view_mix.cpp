@@ -85,7 +85,7 @@ void mixOnDraw(PondCanvas& canvas, const UiPalette& pal,
         // Tall OP-1 vertical fader + slim live activity meter beside it
         int fy = 38, fh = 64;
         ui::drawVerticalFader(canvas, pal, sx + 17, fy, 11, fh,
-                              state.tracks[t].p[P_VOLUME], muted ? pal.border : col);
+                              tel.isLive(t, P_VOLUME) ? tel.live[t][P_VOLUME] : state.tracks[t].p[P_VOLUME], muted ? pal.border : col);
         ui::drawVerticalFader(canvas, pal, sx + 36, fy, 5, fh,
                               static_cast<float>(tel.trackPulse[t]) / 255.0f, pal.mint);
 

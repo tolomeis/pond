@@ -408,6 +408,14 @@ struct AudioTelemetry {
     volatile uint8_t playingPattern;        // Pattern index currently playing (0..NUM_PATTERNS-1)
     volatile uint8_t songRow;               // Arrangement row playing, or where the song will start
     volatile uint8_t songRepeat;            // Repeats of that row already played
+
+    // Where automation and the LFO are moving the knobs right now. Point into the engine
+    const float (*live)[TRACK_PARAM_COUNT];
+    const uint32_t* liveMask;               // Per track: bit `id` set while that knob is being moved
+
+    bool isLive(uint8_t track, uint8_t id) const {
+        return liveMask && id < TRACK_PARAM_COUNT && ((liveMask[track] >> id) & 1U);
+    }
 };
 
 /** @brief Packs `(step, frac)` into a single 16-bit word for atomic cross-core reads. */
@@ -498,11 +506,15 @@ struct DawState {
     uint8_t drumStep = 0;               // Selected step column (0..15) in DRUM view
     uint8_t mixTrack = 0;               // Selected channel strip (0..3) in MIX view
     uint8_t bankCursor = 0;             // Selected pattern slot (0..7) in BANK view
-    bool bankSongPage = false;          // BANK shows the arrangement instead of the pattern grid
+    uint8_t viewPage[VIEW_COUNT] = {0}; // Page shown in each view: 0 = the view itself, 1.. = pages below it
     uint8_t songCursor = 0;             // Selected arrangement row (rowCount = the END line)
     uint8_t songField = 0;              // Selected column: 0 pattern, 1 repeats, 2 transpose, 3.. track mutes
     SynthSubPage synthPage = SYNTH_PAGE_FILTER; // Active sub-page inside SYNTH (Osc / Filter / ADSR / LFO / FX)
     uint8_t synthRow = 2;               // SYNTH arrow cursor: 0 = track, 1 = engine, 2 = patch, 3.. = knobs of the page
+    uint8_t autoRow = 0;                // AUTO page cursor: 0 = pattern, 1.. = automation lane
+    uint8_t autoStep = 0;
+    uint8_t autoKnob = P_CUTOFF;        // Knob offered on an empty lane
+    bool autoLive = true;               // AUTO page follows the pattern that is playing
     uint8_t lastEntryNote = 60;         // Last note entered in SEQ (reused by Enter toggle)
 
     TrackConfig tracks[NUM_TRACKS];

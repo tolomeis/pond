@@ -93,6 +93,7 @@ set(POND_SHARED_SOURCES
     "${POND_ROOT}/src/settings.cpp"
     "${POND_ROOT}/src/song_text.cpp"
     "${POND_ROOT}/src/ui_widgets.cpp"
+    "${POND_ROOT}/src/views/view_automation.cpp"
     "${POND_ROOT}/src/views/view_bank.cpp"
     "${POND_ROOT}/src/views/view_drum.cpp"
     "${POND_ROOT}/src/views/view_menu.cpp"

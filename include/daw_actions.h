@@ -65,6 +65,18 @@ void tickMotionRec(DawState& state, const AudioEngine& audio);
 /** @brief True when `track` has recorded motion in the pattern being edited. */
 bool hasMotion(const DawState& state, uint8_t track);
 
+/** @brief True if `param` of `track` can be automated: the track has that knob, and it can move while playing. */
+bool canAutomate(const DawState& state, uint8_t track, uint8_t param);
+
+/** @brief Uses the free lane `lane` of `pattern` for a knob, starting from its current position on every step. */
+void addMotion(DawState& state, AudioEngine& audio, uint8_t pattern, uint8_t lane, uint8_t track, uint8_t param);
+
+/** @brief Sets one step of a lane (`0..MOTION_SCALE`, or `MOTION_EMPTY`). */
+void setMotionStep(DawState& state, uint8_t pattern, uint8_t lane, uint8_t step, uint8_t val);
+
+/** @brief Frees a lane: the knob goes back to its own position. */
+void removeMotion(DawState& state, uint8_t pattern, uint8_t lane);
+
 /** @brief Deletes `track`'s recorded motion from the pattern being edited. */
 void clearMotion(DawState& state, uint8_t track);
 

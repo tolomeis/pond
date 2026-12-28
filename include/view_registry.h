@@ -28,6 +28,15 @@ namespace pond {
 /**
  * @brief Compile-time descriptor for one top-level Pond UI page (stored in Flash `.rodata`).
  */
+struct ViewPage {
+    const char* name;         ///< Replaces the view's name in the top bar
+    const char* helpLines[4];
+    void (*onInput)(DawState& state, AudioEngine& audio, const InputFrame& in);
+    void (*onDraw)(PondCanvas& canvas, const UiPalette& pal,
+                   const DawState& state, const AudioTelemetry& tel);
+};
+
+/** @brief Flash-resident descriptor of a view. */
 struct ViewDef {
     ViewMode id;
     const char* shortTab;     ///< 2-char top-bar tab label (e.g. "PL", "SQ", "DR", "SY", "MX")
@@ -37,10 +46,21 @@ struct ViewDef {
     void (*onInput)(DawState& state, AudioEngine& audio, const InputFrame& in);
     void (*onDraw)(PondCanvas& canvas, const UiPalette& pal,
                    const DawState& state, const AudioTelemetry& tel);
+    const ViewPage* below;    ///< Pages under this one, reached with Ctrl+Down
+    uint8_t belowCount;
 };
 
 /** @brief Returns the Flash-resident `ViewDef` descriptor for `view` (clamped safely). */
 const ViewDef& getViewDef(ViewMode view);
+
+/** @brief The page below the current view that is on screen, or nullptr for the view itself. */
+const ViewPage* activeSubPage(const DawState& state);
+
+/** @brief Name of the page on screen. */
+const char* pageName(const DawState& state);
+
+/** @brief Moves up (-1) or down (+1) between the pages of the current view. False at either end. */
+bool changePage(DawState& state, int delta);
 
 /** @brief The 4 help lines of the page on screen. */
 const char* const* getHelpLines(const DawState& state);
@@ -63,6 +83,14 @@ void drumOnDraw(PondCanvas& canvas, const UiPalette& pal,
 void bankOnInput(DawState& state, AudioEngine& audio, const InputFrame& in);
 void bankOnDraw(PondCanvas& canvas, const UiPalette& pal,
                 const DawState& state, const AudioTelemetry& tel);
+
+void songOnInput(DawState& state, AudioEngine& audio, const InputFrame& in);
+void songOnDraw(PondCanvas& canvas, const UiPalette& pal,
+                const DawState& state, const AudioTelemetry& tel);
+
+void automationOnInput(DawState& state, AudioEngine& audio, const InputFrame& in);
+void automationOnDraw(PondCanvas& canvas, const UiPalette& pal,
+                      const DawState& state, const AudioTelemetry& tel);
 
 void synthOnInput(DawState& state, AudioEngine& audio, const InputFrame& in);
 void synthOnDraw(PondCanvas& canvas, const UiPalette& pal,
