@@ -31,7 +31,7 @@ const ParamDef TRACK_DEFS[] = {
     {"SUS",   0.70f, 0.06f, 0, PF_ADSR | PF_MELODIC | PF_MOD,     FMT_PERCENT,  nullptr},
     {"REL",   0.25f, 0.06f, 0, PF_ADSR | PF_MELODIC | PF_MOD,     FMT_ENV_TIME, nullptr},
     {"RATE",  3.0f,  1.0f,  LFO_RATE_COUNT,  PF_LFO,              FMT_ENUM,     LFO_RATE_LABELS},
-    {"DEPTH", 0.0f,  0.05f, 0, PF_LFO,                            FMT_PERCENT,  nullptr},
+    {"DEPTH", 0.0f,  0.05f, 0, PF_LFO | PF_MOD,                   FMT_PERCENT,  nullptr},
     {"SHAPE", 0.0f,  1.0f,  LFO_SHAPE_COUNT, PF_LFO,              FMT_ENUM,     LFO_SHAPE_LABELS},
     {"DEST",  0.0f,  1.0f,  LFO_DEST_COUNT,  PF_LFO,              FMT_ENUM,     LFO_DEST_LABELS},
     {"DELAY", 0.0f,  0.05f, 0, PF_FX | PF_MOD,                    FMT_PERCENT,  nullptr},

@@ -1141,7 +1141,7 @@ void AudioEngine::tickModulation() {
             if (motionValue(lane, target[lane.param])) mask |= paramBit(lane.param);
         }
     }
-    const float depth = _tracks[t].p[P_LFO_DEPTH];
+    const float depth = (mask & paramBit(P_LFO_DEPTH)) ? target[P_LFO_DEPTH] : _tracks[t].p[P_LFO_DEPTH];
     if (depth > 0.0f) {
         const uint8_t id = LFO_DEST_PARAM[static_cast<int>(_tracks[t].p[P_LFO_DEST])];
         if (t < NUM_MELODIC_TRACKS || !(paramDef(id).flags & PF_MELODIC)) {

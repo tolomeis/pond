@@ -270,12 +270,14 @@ void recordMotion(DawState& state, const AudioEngine& audio, uint8_t track, uint
 /** Allocates delay/reverb memory if any knob, LFO or motion lane can feed that effect. */
 void ensureFx(DawState& state, AudioEngine& audio) {
     auto feeds = [&](ParamId send) {
+        auto lfoFeeds = [&](const TrackConfig& tr) { return LFO_DEST_PARAM[static_cast<int>(tr.p[P_LFO_DEST])] == send; };
         for (const TrackConfig& tr : state.tracks) {
-            if (tr.p[send] > 0.0f) return true;
-            if (tr.p[P_LFO_DEPTH] > 0.0f && LFO_DEST_PARAM[static_cast<int>(tr.p[P_LFO_DEST])] == send) return true;
+            if (tr.p[send] > 0.0f || (tr.p[P_LFO_DEPTH] > 0.0f && lfoFeeds(tr))) return true;
         }
         for (const Pattern& pat : state.editBank.slots) {
-            for (const MotionLane& lane : pat.motion) if (lane.param == send) return true;
+            for (const MotionLane& lane : pat.motion) {
+                if (lane.param == send || (lane.param == P_LFO_DEPTH && lfoFeeds(state.tracks[lane.track]))) return true;
+            }
         }
         return false;
     };
@@ -384,7 +386,7 @@ void addMotion(DawState& state, AudioEngine& audio, uint8_t pattern, uint8_t lan
     l.track = track;
     l.param = param;
     memset(l.val, static_cast<int>(state.tracks[track].p[param] * MOTION_SCALE + 0.5f), sizeof(l.val));
-    if (paramDef(param).flags & PF_FX) ensureFx(state, audio);
+    if (paramDef(param).flags & (PF_FX | PF_LFO)) ensureFx(state, audio);
     state.patternDirty = true;
     state.dirty = true;
 }

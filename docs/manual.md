@@ -261,6 +261,8 @@ The four knobs are on the left. The bars are the 16 steps of the chosen one. A s
 
 `LIVE` follows the pattern that is playing. As soon as you move to a step or change something, the page stays on that pattern. Choose `LIVE` again to follow.
 
+Automation and the LFO work together: the LFO swings around the value you drew. You can also automate the LFO's `DEPTH`, for a wobble that grows during a build.
+
 ## MIX: levels
 
 <img src="images/mix.png" width="480" alt="MIX view" />
