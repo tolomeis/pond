@@ -47,10 +47,7 @@ bool GuiManager::renderIfNeeded(DawState& state, const AudioTelemetry& telemetry
     // Lightweight ~12 FPS refresh while meters/pulses/MIDI LEDs are actively moving (plus 1 clear frame)
     const bool midiRxActive = (state.midi.lastRxMs != 0 && (now - state.midi.lastRxMs) < 150U);
     const bool midiTxActive = (state.midi.lastTxMs != 0 && (now - state.midi.lastTxMs) < 150U);
-    bool metersMoving = (telemetry.peakL > 0.02f || telemetry.peakR > 0.02f || midiRxActive || midiTxActive);
-    for (int t = 0; t < NUM_TRACKS; ++t) {
-        if (telemetry.trackPulse[t] > 0) metersMoving = true;
-    }
+    bool metersMoving = telemetry.sounding() || midiRxActive || midiTxActive;
     bool metersFinished = (!metersMoving && _lastMetersActive);
     bool animDue = (metersMoving || metersFinished) && (now - _lastAnimDrawMs >= 80);
 

@@ -416,8 +416,16 @@ struct AudioTelemetry {
     const float (*live)[TRACK_PARAM_COUNT];
     const uint32_t* liveMask;               // Per track: bit `id` set while that knob is being moved
 
+    /** @brief Playing, or something can be heard. Animations stop otherwise, so nothing may depend on their clock. */
+    bool sounding() const {
+        if (playing || peakL > 0.005f || peakR > 0.005f) return true;
+        for (int t = 0; t < NUM_TRACKS; ++t) if (trackPulse[t] > 0) return true;
+        return false;
+    }
+
+    /** @brief True while automation or the LFO is heard moving a knob. In silence, show the knob itself. */
     bool isLive(uint8_t track, uint8_t id) const {
-        return liveMask && id < TRACK_PARAM_COUNT && ((liveMask[track] >> id) & 1U);
+        return sounding() && liveMask && id < TRACK_PARAM_COUNT && ((liveMask[track] >> id) & 1U);
     }
 };
 

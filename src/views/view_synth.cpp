@@ -340,7 +340,7 @@ void synthOnDraw(PondCanvas& canvas, const UiPalette& pal,
                 drawKnobRow(canvas, pal, state, tel, trIdx, page.knobs[i], 50 + i * 11, 128, 34,
                             true, focus == i, idle ? pal.border : rowCols[i]);
             }
-            tickGraphClock(&now[P_OSC1], tr.engine == ENGINE_ANALOG, tel.peakL > 0.02f || tel.peakR > 0.02f);
+            tickGraphClock(&now[P_OSC1], tr.engine == ENGINE_ANALOG, tel.sounding());
             if (tr.engine == ENGINE_ANALOG) drawAnalogGraph(canvas, pal, 140, 51, 94, 65, &now[P_OSC1], tCol);
             else drawAdditiveGraph(canvas, pal, 140, 51, 96, 65, &now[P_OSC1], tCol);
             break;
