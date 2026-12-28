@@ -6,6 +6,7 @@
 #include "input_manager.h"
 #include "daw_actions.h"
 #include "input_frame.h"
+#include "native_engines.h"
 #include "platform_hal.h"
 #include "view_registry.h"
 
@@ -24,6 +25,7 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
     platform::pollInput(raw);
     actions::syncPlayingPattern(state, audio);
     actions::tickMotionRec(state, audio);
+    if (native::takeLowRam()) actions::showToast(state, "NOT ENOUGH RAM FOR ADDIT", 1500);
 
     // Hardware G0 button (top-left of Cardputer) toggles Play / Stop explicitly from telemetry
     if (raw.transportBtnPressed) {

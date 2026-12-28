@@ -13,6 +13,7 @@ extern "C" {
 #include "amy.h"
 }
 
+#include <atomic>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -55,12 +56,12 @@ struct Track {
     EngineType engine = ENGINE_JUNO;
     const float* params = nullptr;
     uint8_t voices = 0;
-    Tables* memory = nullptr;
 };
 
 constexpr int MAX_VOICES = 4;
 Voice gVoices[NUM_MELODIC_TRACKS][MAX_VOICES];
 Track gTracks[NUM_MELODIC_TRACKS];
+std::atomic<bool> gLowRam{false}; ///< A note stayed silent for lack of RAM
 int16_t gSine[TABLE];
 float gLog2[HARMONICS];
 
@@ -274,6 +275,19 @@ SAMPLE renderAnalog(Voice& v, const Track& tr, SAMPLE* buf, float freq, uint32_t
     return peak;
 }
 
+/**
+ * @brief Gets the memory of one additive voice, if there is room for it.
+ *
+ * Voices get theirs one by one, and try again on their next note: while a song loads, the sounds
+ * it replaces can still hold the RAM.
+ */
+bool prepareTables(Voice& v) {
+    if (!v.tables && platform::freeHeapBytes() > sizeof(Tables) + HEAP_RESERVE) {
+        v.tables = static_cast<Tables*>(calloc(1, sizeof(Tables)));
+    }
+    return v.tables != nullptr;
+}
+
 // ---- AMY callbacks -----------------------------------------------------------
 
 void onInit() {}
@@ -307,7 +321,10 @@ void onNoteOn(uint16_t osc, float freq) {
         }
         return;
     }
-    if (!v->tables) return;
+    if (!prepareTables(*v)) {
+        gLowRam.store(true, std::memory_order_relaxed);
+        return;
+    }
     int harmonics = static_cast<int>(18000.0f / (freq > 20.0f ? freq : 20.0f));
     v->harmonics = (harmonics < 1) ? 1 : (harmonics > HARMONICS ? HARMONICS : harmonics);
     startFrame(*v, tr.params, 0.0f);
@@ -368,30 +385,31 @@ custom_oscillator* oscillator() {
     return &gOscillator;
 }
 
-bool configure(uint8_t track, EngineType engine, uint8_t voices, const float* params) {
-    if (track >= NUM_MELODIC_TRACKS) return false;
+void configure(uint8_t track, EngineType engine, uint8_t voices, const float* params) {
+    if (track >= NUM_MELODIC_TRACKS) return;
     Track& tr = gTracks[track];
     if (voices > MAX_VOICES) voices = MAX_VOICES;
 
-    const bool wantsTables = (engine == ENGINE_ADDITIVE);
-    if (tr.memory && (!wantsTables || voices != tr.voices)) {
-        free(tr.memory);
-        tr.memory = nullptr;
-    }
-    if (wantsTables && !tr.memory && platform::freeHeapBytes() > voices * sizeof(Tables) + HEAP_RESERVE) {
-        tr.memory = static_cast<Tables*>(calloc(voices, sizeof(Tables)));
-    }
     tr.engine = engine;
     tr.voices = isNativeEngine(engine) ? voices : 0;
     tr.params = params;
     for (int i = 0; i < MAX_VOICES; ++i) {
         const uint32_t seed = 0x9E3779B9U * static_cast<uint32_t>(track * MAX_VOICES + i + 1);
-        gVoices[track][i] = Voice{};
-        gVoices[track][i].noise = seed;
-        if (tr.memory && i < voices) gVoices[track][i].tables = &tr.memory[i];
+        Voice& v = gVoices[track][i];
+        Tables* const tables = v.tables;
+        v = Voice{};
+        v.noise = seed;
+        v.tables = tables;
+        if (engine == ENGINE_ADDITIVE && i < voices) {
+            prepareTables(v);
+        } else {
+            free(v.tables);
+            v.tables = nullptr;
+        }
     }
-    return !wantsTables || tr.memory != nullptr;
 }
+
+bool takeLowRam() { return gLowRam.exchange(false, std::memory_order_relaxed); }
 
 float analogWave(const float* p, float phase, float drift) {
     auto ramp = [](float x) { return 2.0f * (x - floorf(x)) - 1.0f; };

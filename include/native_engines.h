@@ -26,9 +26,11 @@ custom_oscillator* oscillator();
 /**
  * @brief Prepares `track` for an engine (audio thread). Frees the memory of the previous one.
  * @param params The track's live `P_OSC1..P_OSC6` values, read once per audio block.
- * @return False if there was not enough RAM; the track is then silent.
  */
-bool configure(uint8_t track, EngineType engine, uint8_t voices, const float* params);
+void configure(uint8_t track, EngineType engine, uint8_t voices, const float* params);
+
+/** @brief True once after a note stayed silent because there was no RAM for it. */
+bool takeLowRam();
 
 /** @brief Ripples per second for a SPEED knob position. */
 float moveRate(float speed);
