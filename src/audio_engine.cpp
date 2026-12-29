@@ -41,6 +41,8 @@ extern "C" {
 #include <math.h>
 #include <string.h>
 
+#include <algorithm>
+
 extern "C" { // AMY internals (patches.c, instrument.c) that amy.h does not declare
 extern uint16_t* voice_to_base_osc;
 int instrument_get_num_voices(int instrument_number, uint16_t* amy_voices);
@@ -487,11 +489,14 @@ uint8_t AudioEngine::synthChannelForTrack(uint8_t track) const {
     }
 }
 
+uint8_t AudioEngine::voiceCount(uint8_t track, EngineType engine) {
+    if (track >= NUM_MELODIC_TRACKS || track == 1) return 1; // T2 is the mono bass
+    if (isNativeEngine(engine)) return 4;                    // One cheap oscillator per voice
+    return (track == 2) ? 2 : 4;
+}
+
 uint8_t AudioEngine::voicesForTrack(uint8_t track) const {
-    if (track >= NUM_MELODIC_TRACKS) return 1;
-    const TrackConfig& tr = _tracks[track];
-    if (isNativeEngine(tr.engine)) return (track == 1) ? 1 : 4; // One cheap oscillator per voice
-    return (track == 1) ? 1 : ((track == 2) ? 2 : 4);
+    return (track < NUM_MELODIC_TRACKS) ? voiceCount(track, _tracks[track].engine) : 1;
 }
 
 void AudioEngine::applyMasterVolume() {
@@ -548,7 +553,7 @@ void AudioEngine::configureSynthTrack(uint8_t track, EngineType engine, uint8_t 
 
     // Silence any sounding sequencer or live note on this synth before swapping its patch
     uint8_t synthCh = synthChannelForTrack(track);
-    releaseSeqNote(track);
+    releaseSeqNotes(track);
     releasePreviewNote(track);
     {
         amy_event off = amy_default_event();
@@ -742,62 +747,54 @@ void AudioEngine::initAmy() {
     _telemetry.bootStage = 3;
 }
 
-/**
- * @brief Releases the currently sounding sequencer note (if any) on melodic track `track` (0..2).
- *
- * Called when a note's gate timer expires, before a non-slide step triggers a new note,
- * when a track is muted/cleared, or when transport stops.
- */
-void AudioEngine::releaseSeqNote(uint8_t track) {
-    if (track >= NUM_MELODIC_TRACKS) return;
-    if (_seqActiveNote[track] >= 0) {
-        // On 1-voice tracks (T2 BASS), AMY releases its single voice on ANY note-off regardless
-        // of pitch. Only emit note-off if this sequencer note is still the active pitch!
-        bool safeToRelease = (voicesForTrack(track) > 1) || (_monoLastNote[track] == _seqActiveNote[track]);
-        if (safeToRelease) {
-            amy_event off = amy_default_event();
-            off.synth = synthChannelForTrack(track);
-            off.midi_note = static_cast<uint8_t>(_seqActiveNote[track]);
-            off.velocity = 0.0f;
-            amy_add_event(&off);
-            if (voicesForTrack(track) == 1) {
-                _monoLastNote[track] = -1;
-            }
-        }
-        if ((_midiOutFlags.load(std::memory_order_relaxed) & MIDI_FLAG_OUT_SEQ) &&
-            midiRouteForTrack(track) != ROUTE_INT) {
-            uint8_t ch = midiChannelForTrack(track);
-            pushMidiOut(3, static_cast<uint8_t>(0x80U | ch),
-                        static_cast<uint8_t>(_seqActiveNote[track] & 0x7F), 0, midiPortsForTrack(track));
-        }
-        _seqActiveNote[track] = -1;
-        _seqGateRemain[track] = 0;
-        _seqSlideFromPrev[track] = false;
+void AudioEngine::sendNoteOff(uint8_t track, int8_t note, uint8_t midiFlag) {
+    // With one voice, AMY releases it on ANY note-off, whatever its pitch. A late note-off for an old note
+    // would cut the new one, so it is only sent if that note is still the one sounding.
+    const bool mono = voicesForTrack(track) == 1;
+    if (!mono || _monoLastNote[track] == note) {
+        amy_event off = amy_default_event();
+        off.synth = synthChannelForTrack(track);
+        off.midi_note = static_cast<uint8_t>(note);
+        off.velocity = 0.0f;
+        amy_add_event(&off);
+        if (mono) _monoLastNote[track] = -1;
+    }
+    if ((_midiOutFlags.load(std::memory_order_relaxed) & midiFlag) && midiRouteForTrack(track) != ROUTE_INT) {
+        pushMidiOut(3, static_cast<uint8_t>(0x80U | midiChannelForTrack(track)), static_cast<uint8_t>(note & 0x7F), 0,
+                    midiPortsForTrack(track));
     }
 }
 
-void AudioEngine::releasePreviewNote(uint8_t track) {
+void AudioEngine::releaseHeldNote(uint8_t track, HeldNote& held) {
+    if (held.note < 0) return;
+    sendNoteOff(track, held.note, MIDI_FLAG_OUT_SEQ);
+    held = HeldNote{};
+    if (&held == &_heldNotes[track][_newestHeld[track]]) _seqSlideFromPrev[track] = false; // Nothing left to slide from
+}
+
+void AudioEngine::releaseSeqNotes(uint8_t track) {
     if (track >= NUM_MELODIC_TRACKS) return;
-    if (_previewNote[track] >= 0) {
-        bool safeToRelease = (voicesForTrack(track) > 1) || (_monoLastNote[track] == _previewNote[track]);
-        if (safeToRelease) {
-            amy_event off = amy_default_event();
-            off.synth = synthChannelForTrack(track);
-            off.midi_note = static_cast<uint8_t>(_previewNote[track]);
-            off.velocity = 0.0f;
-            amy_add_event(&off);
-            if (voicesForTrack(track) == 1) {
-                _monoLastNote[track] = -1;
-            }
-        }
-        if ((_midiOutFlags.load(std::memory_order_relaxed) & MIDI_FLAG_OUT_LIVE) &&
-            midiRouteForTrack(track) != ROUTE_INT) {
-            pushMidiOut(3, static_cast<uint8_t>(0x80U | midiChannelForTrack(track)),
-                        static_cast<uint8_t>(_previewNote[track] & 0x7F), 0, midiPortsForTrack(track));
-        }
-        _previewNote[track] = -1;
-        _previewRemain[track] = 0;
+    for (HeldNote& held : _heldNotes[track]) releaseHeldNote(track, held);
+}
+
+AudioEngine::HeldNote& AudioEngine::makeRoomForNote(uint8_t track, int8_t note) {
+    // A 100% note ends exactly where the next one starts, but its countdown may be a block or two late
+    constexpr int32_t ENDING_NOW = 2 * AMY_BLOCK_SIZE;
+    const bool mono = voicesForTrack(track) == 1;
+    HeldNote* room = &_heldNotes[track][0];
+    for (HeldNote& held : _heldNotes[track]) {
+        if (mono || held.note == note || held.samplesLeft <= ENDING_NOW) releaseHeldNote(track, held);
+        if (held.samplesLeft < room->samplesLeft) room = &held; // Free slots have 0 left
     }
+    releaseHeldNote(track, *room); // All slots busy: drop the note closest to its end
+    return *room;
+}
+
+void AudioEngine::releasePreviewNote(uint8_t track) {
+    if (track >= NUM_MELODIC_TRACKS || _previewNote[track] < 0) return;
+    sendNoteOff(track, _previewNote[track], MIDI_FLAG_OUT_LIVE);
+    _previewNote[track] = -1;
+    _previewRemain[track] = 0;
 }
 
 void AudioEngine::advancePreviewGates(uint32_t samplesRendered) {
@@ -938,9 +935,8 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
                 amy_add_event(&e);
             }
             for (int t = 0; t < NUM_MELODIC_TRACKS; ++t) {
-                _seqActiveNote[t] = -1;
+                for (HeldNote& held : _heldNotes[t]) held = HeldNote{};
                 _monoLastNote[t] = -1;
-                _seqGateRemain[t] = 0;
                 _seqSlideFromPrev[t] = false;
                 _previewNote[t] = -1;
                 _previewRemain[t] = 0;
@@ -1021,7 +1017,7 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
                     pushMidiOut(1, 0xFC); // MIDI Stop
                 }
                 for (uint8_t t = 0; t < NUM_MELODIC_TRACKS; ++t) {
-                    releaseSeqNote(t);
+                    releaseSeqNotes(t);
                 }
             }
             break;
@@ -1034,7 +1030,7 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
                 _tracks[cmd.paramA].muted = (cmd.paramB != 0);
                 // Immediately silence a melodic track if muted mid-note
                 if (cmd.paramA < NUM_MELODIC_TRACKS && _tracks[cmd.paramA].muted) {
-                    releaseSeqNote(cmd.paramA);
+                    releaseSeqNotes(cmd.paramA);
                     releasePreviewNote(cmd.paramA);
                 }
             }
@@ -1255,6 +1251,13 @@ double AudioEngine::stepDurationSamples(uint8_t step) const {
     return base * ratio;
 }
 
+double AudioEngine::noteDurationSamples(uint8_t step, uint8_t gate) const {
+    if (gate <= GATE_FULL_STEP) return stepDurationSamples(step) * (gate < 1 ? 1 : gate) / GATE_FULL_STEP;
+    double total = 0.0;
+    for (int i = 0; i < gateToSteps(gate); ++i) total += stepDurationSamples(static_cast<uint8_t>(step + i)); // Swing: steps differ
+    return total;
+}
+
 void AudioEngine::hardStop() {
     const bool wasPlaying = _playing;
     _playing = false;
@@ -1271,7 +1274,7 @@ void AudioEngine::hardStop() {
         pushMidiOut(1, 0xFC); // MIDI Stop
     }
     for (uint8_t t = 0; t < NUM_MELODIC_TRACKS; ++t) {
-        releaseSeqNote(t);
+        releaseSeqNotes(t);
     }
 }
 
@@ -1345,7 +1348,7 @@ void AudioEngine::triggerStep(uint8_t step) {
     // Melodic Tracks 0..2 (LEAD, BASS, KEYS) — TB-303 slide convention
     // -------------------------------------------------------------------------
     // `STEP_SLIDE` on step N ties & glides FROM step N INTO step N+1:
-    //   - `slideOut` = this step holds 105% gate and flags `_seqSlideFromPrev[t] = true`.
+    //   - `slideOut` = this step lasts at least 105% of its length and flags `_seqSlideFromPrev[t] = true`.
     //   - `glideIn`  = previous step had `STEP_SLIDE` AND is still sounding (`prevNote >= 0`).
     for (uint8_t t = 0; t < NUM_MELODIC_TRACKS; ++t) {
         uint16_t stepBit = static_cast<uint16_t>(1U << step);
@@ -1356,28 +1359,29 @@ void AudioEngine::triggerStep(uint8_t step) {
             continue;
         }
         if (_tracks[t].muted || ((_barMutes >> t) & 1U)) {
+            releaseSeqNotes(t); // A long note must not ring into a bar where the song mutes its track
             _seqSlideFromPrev[t] = false;
             continue;
         }
 
         const MelodicStep& st = pat->melodic[t][step];
-        if (st.note == 0) {
-            _seqSlideFromPrev[t] = false;
-            continue; // Rest step (let any prior note finish its own gate naturally)
-        }
+        if (st.note == 0) continue; // Rest: notes already sounding end by themselves
         const uint8_t note = transposeNote(st.note, _barTranspose);
 
         bool accent   = (st.flags & STEP_ACCENT) != 0;
         bool slideOut = (st.flags & STEP_SLIDE) != 0;
-        int8_t prevNote = _seqActiveNote[t];
-        bool glideIn  = _seqSlideFromPrev[t] && (prevNote >= 0);
+        HeldNote& newest = _heldNotes[t][_newestHeld[t]];
+        const int8_t prevNote = newest.note;
+        const bool glideIn = _seqSlideFromPrev[t] && (prevNote >= 0);
         uint8_t voices = voicesForTrack(t);
         uint8_t synthCh = synthChannelForTrack(t);
         const TrackOutRoute route = midiRouteForTrack(t);
 
-        // Non-gliding step: release previous note BEFORE attacking the new one (clean separation)
-        if (!glideIn && prevNote >= 0) {
-            releaseSeqNote(t);
+        // Without a slide, notes that end here are released BEFORE the new one starts (clean separation).
+        // With one, the new note takes over the slot of the note it slides from.
+        HeldNote& slot = glideIn ? newest : makeRoomForNote(t, static_cast<int8_t>(note));
+        for (HeldNote& held : _heldNotes[t]) { // An older long note on this pitch would end the new one too early
+            if (&held != &slot && held.note == static_cast<int8_t>(note)) releaseHeldNote(t, held);
         }
 
         if (route != ROUTE_EXT) {
@@ -1428,13 +1432,13 @@ void AudioEngine::triggerStep(uint8_t step) {
             }
         }
 
-        // Schedule note-off countdown in samples:
-        //   - `slideOut`: 105% of step length so this note is still active when the next step arrives
-        //   - Gate 1..4: 24%, 48%, 72%, or 96% of step length
-        _seqActiveNote[t] = static_cast<int8_t>(note);
+        // Schedule the note-off. A slide needs the note still sounding when the next step arrives
+        double duration = noteDurationSamples(step, st.gate);
+        if (slideOut) duration = std::max(duration, stepSamples * 1.05);
+        slot.note = static_cast<int8_t>(note);
+        slot.samplesLeft = static_cast<int32_t>(duration);
+        _newestHeld[t] = static_cast<uint8_t>(&slot - _heldNotes[t]);
         _seqSlideFromPrev[t] = slideOut;
-        float gateFrac = slideOut ? 1.05f : (0.24f * static_cast<float>(st.gate < 1 ? 1 : (st.gate > 4 ? 4 : st.gate)));
-        _seqGateRemain[t] = static_cast<int32_t>(stepSamples * gateFrac);
         _telemetry.trackPulse[t] = accent ? 255 : 200;
     }
 
@@ -1495,13 +1499,12 @@ void AudioEngine::advanceSequencer(uint32_t samplesRendered) {
     }
     if (!_playing) return;
 
-    // 1. Count down melodic note gates and send note-off as soon as a gate expires
+    // 1. Count down the sounding notes and release those that end
     for (uint8_t t = 0; t < NUM_MELODIC_TRACKS; ++t) {
-        if (_seqActiveNote[t] >= 0 && _seqGateRemain[t] > 0) {
-            _seqGateRemain[t] -= static_cast<int32_t>(samplesRendered);
-            if (_seqGateRemain[t] <= 0) {
-                releaseSeqNote(t);
-            }
+        for (HeldNote& held : _heldNotes[t]) {
+            if (held.note < 0) continue;
+            held.samplesLeft -= static_cast<int32_t>(samplesRendered);
+            if (held.samplesLeft <= 0) releaseHeldNote(t, held);
         }
     }
 

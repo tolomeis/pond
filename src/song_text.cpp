@@ -129,6 +129,12 @@ bool parseNote(const char* s, MelodicStep& out) {
         if (*s == '!') st.flags |= STEP_ACCENT;
         else if (*s == '~') st.flags |= STEP_SLIDE;
         else if (*s == '/' && s[1] >= '1' && s[1] <= '4') st.gate = static_cast<uint8_t>(*++s - '0');
+        else if (*s == ':') {
+            const long steps = strtol(s + 1, &end, 10);
+            if (end == s + 1 || steps < 2 || steps > NUM_STEPS) return false;
+            st.gate = stepsToGate(static_cast<uint8_t>(steps));
+            s = end - 1; // The loop moves past the last digit
+        }
         else return false;
     }
     out = st;
@@ -255,8 +261,10 @@ void writeNoteRow(Lines& out, const char* key, const MelodicStep* steps) {
         if (st.note > 0 && st.note <= 127) {
             char name[8];
             formatMidiNote(st.note, name, sizeof(name));
-            char gate[3] = {'/', static_cast<char>('0' + st.gate), '\0'};
-            snprintf(cell, sizeof(cell), "%s%s%s%s", name, (st.gate == 2 || st.gate < 1 || st.gate > 4) ? "" : gate,
+            char gate[4] = "";
+            if (st.gate > GATE_FULL_STEP && st.gate <= GATE_MAX) snprintf(gate, sizeof(gate), ":%u", gateToSteps(st.gate));
+            else if (st.gate >= 1 && st.gate <= GATE_FULL_STEP && st.gate != 2) snprintf(gate, sizeof(gate), "/%u", st.gate);
+            snprintf(cell, sizeof(cell), "%s%s%s%s", name, gate,
                      (st.flags & STEP_ACCENT) ? "!" : "", (st.flags & STEP_SLIDE) ? "~" : "");
         }
         if (s > 0 && s % 4 == 0) out.add("| ");

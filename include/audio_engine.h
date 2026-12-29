@@ -35,6 +35,9 @@ namespace pond {
  */
 class AudioEngine {
 public:
+    /** @brief How many notes melodic `track` can play at once with `engine`. */
+    static uint8_t voiceCount(uint8_t track, EngineType engine);
+
     /**
      * @brief Copies initial DAW state, configures audio hardware, and starts the audio engine.
      * @param initialState Snapshot of tracks, pattern, BPM, swing, volume, and output mode.
@@ -214,7 +217,7 @@ private:
     /** @brief Maps `_masterVol` (0..1) through a perceptual curve into AMY's pre-clipper bus volume. */
     void applyMasterVolume();
 
-    /** @brief Returns the configured voice count for melodic `track` (used to guard 1-voice note-offs). */
+    /** @brief Voices of melodic `track` with its current engine (1 = mono: a new note cuts the old one). */
     uint8_t voicesForTrack(uint8_t track) const;
 
     /** @brief Maps Pond track index (0..3) to AMY synth/MIDI channel (1, 2, 3, 10). */
@@ -250,8 +253,26 @@ private:
     bool advanceSong(const PatternBank& bank, bool advance);
     /** @brief Stops the sequencer, rewinds to the start and releases its notes. */
     void hardStop();
-    /** @brief Sends note-off to AMY for whichever sequencer note is currently held on melodic `track`. */
-    void releaseSeqNote(uint8_t track);
+    /** @brief A sequencer note that is sounding, and how long until it must be released. */
+    struct HeldNote {
+        int8_t note = -1; ///< MIDI note, or -1 when the slot is free
+        int32_t samplesLeft = 0;
+    };
+
+    /** @brief Audio frames that a note starting on `step` lasts, given its `MelodicStep::gate`. */
+    double noteDurationSamples(uint8_t step, uint8_t gate) const;
+
+    /** @brief Sends note-off to AMY, and to MIDI OUT if `midiFlag` (`MIDI_FLAG_OUT_SEQ` or `_LIVE`) is on. */
+    void sendNoteOff(uint8_t track, int8_t note, uint8_t midiFlag);
+
+    /** @brief Releases one sequencer note and frees its slot. */
+    void releaseHeldNote(uint8_t track, HeldNote& held);
+
+    /** @brief Releases every sequencer note of `track`. */
+    void releaseSeqNotes(uint8_t track);
+
+    /** @brief Releases the notes that must end when `note` starts, and returns a free slot for it. */
+    HeldNote& makeRoomForNote(uint8_t track, int8_t note);
 
     /** @brief Sends note-off to AMY for whichever SEQ audition preview note is held on melodic `track`. */
     void releasePreviewNote(uint8_t track);
@@ -337,9 +358,10 @@ private:
     uint8_t _currentStep = 0;              ///< Currently playing sequencer step (0..15).
     double _sampleAccum = 0.0;             ///< Fractional audio-frame accumulator for drift-free step timing.
     double _midiClockAccum = 0.0;          ///< Fractional audio-frame accumulator for drift-free 24 PPQN clock.
-    int8_t _seqActiveNote[NUM_MELODIC_TRACKS] = {-1, -1, -1};  ///< Currently sounding sequencer note per track (-1 = none).
+    static constexpr uint8_t MAX_HELD_NOTES = 4;
+    HeldNote _heldNotes[NUM_MELODIC_TRACKS][MAX_HELD_NOTES];   ///< Sequencer notes sounding now. Long ones may overlap.
+    uint8_t _newestHeld[NUM_MELODIC_TRACKS] = {0, 0, 0};       ///< Slot of the note that started last: slides start from it.
     int8_t _monoLastNote[NUM_MELODIC_TRACKS]  = {-1, -1, -1};  ///< Last note-on pitch (protects 1-voice synths from stale note-offs).
-    int32_t _seqGateRemain[NUM_MELODIC_TRACKS] = {0, 0, 0};    ///< Samples left until `_seqActiveNote[t]` is released.
     int8_t _previewNote[NUM_MELODIC_TRACKS] = {-1, -1, -1};    ///< Currently sounding SEQ audition note per track (-1 = none).
     int32_t _previewRemain[NUM_MELODIC_TRACKS] = {0, 0, 0};    ///< Samples left until `_previewNote[t]` auto-releases.
     bool _seqSlideFromPrev[NUM_MELODIC_TRACKS] = {false, false, false}; ///< TB-303 slide: true if previous step had `STEP_SLIDE`.

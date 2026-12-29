@@ -236,10 +236,22 @@ enum StepFlags : uint8_t {
     STEP_SLIDE  = 0x02   // TB-303 style: ties & glides FROM this step INTO the next step
 };
 
+/**
+ * How long a step's note lasts, packed in one byte (`MelodicStep::gate`):
+ *   - 1 to 4: quarters of the step. 4 lasts until the next step starts, with no gap.
+ *   - 5 to 19: 2 to 16 whole steps.
+ */
+static constexpr uint8_t GATE_FULL_STEP = 4;
+static constexpr uint8_t GATE_MAX = GATE_FULL_STEP + NUM_STEPS - 1;
+
+/** @brief Whole steps covered by `gate`: 1 for anything up to a full step, else 2 to 16. */
+constexpr uint8_t gateToSteps(uint8_t gate) { return (gate <= GATE_FULL_STEP) ? 1 : static_cast<uint8_t>(gate - GATE_FULL_STEP + 1); }
+constexpr uint8_t stepsToGate(uint8_t steps) { return static_cast<uint8_t>(steps + GATE_FULL_STEP - 1); }
+
 /** @brief One 16th-note cell in a melodic track (T1..T3). */
 struct MelodicStep {
     uint8_t note = 0;   // 0 = rest (silent), 1..127 = MIDI pitch (60 = Middle C4)
-    uint8_t gate = 2;   // Step hold length: 1=25%, 2=50%, 3=75%, 4=100% of step time
+    uint8_t gate = 2;   // Length, see `GATE_FULL_STEP`
     uint8_t flags = 0;  // Combination of StepFlags (STEP_ACCENT | STEP_SLIDE)
 };
 
@@ -385,7 +397,7 @@ enum AudioCmdType : uint8_t {
 struct AudioCmd {
     AudioCmdType type;
     uint8_t synth;      // Secondary byte: e.g. StepFlags for melodic steps
-    uint8_t note;       // MIDI note (0..127) or step gate (1..4)
+    uint8_t note;       // MIDI note (0..127) or step gate
     uint8_t paramA;     // Primary index: track (0..3), step (0..15), or OutputMode
     uint16_t paramB;    // Packed 16-bit payload: (engine<<8)|patch, (step<<8)|note, bpm, swing
     float value;        // Continuous float parameter: velocity or volume (0.0..1.0)

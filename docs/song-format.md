@@ -113,6 +113,7 @@ Each pattern has 16 steps. Missing steps are empty. Use `|` and extra spaces whe
 | `.` | Rest |
 | `C4`, `F#3`, `Eb2` | Note (`C4` is MIDI note 60) |
 | `/1` to `/4` | Length in quarters of a step. Without it, `/2` |
+| `:2` to `:16` | Length in whole steps, instead of `/` |
 | `!` | Accent |
 | `~` | Slide |
 
