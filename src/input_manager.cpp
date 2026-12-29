@@ -25,6 +25,7 @@ void InputManager::update(DawState& state, AudioEngine& audio) {
     platform::pollInput(raw);
     actions::syncPlayingPattern(state, audio);
     actions::tickMotionRec(state, audio);
+    if (audio.takeFxLowRam()) actions::showToast(state, "NOT ENOUGH RAM FOR FX", 1500);
     if (native::takeLowRam()) actions::showToast(state, "NOT ENOUGH RAM FOR ADDIT", 1500);
 
     // Hardware G0 button (top-left of Cardputer) toggles Play / Stop explicitly from telemetry

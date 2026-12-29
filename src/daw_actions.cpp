@@ -281,9 +281,7 @@ void ensureFx(DawState& state, AudioEngine& audio) {
         }
         return false;
     };
-    if (!audio.prepareFx(feeds(P_DELAY_SEND), feeds(P_REVERB_SEND))) {
-        showToast(state, "NOT ENOUGH RAM FOR FX", 1500);
-    }
+    audio.prepareFx(feeds(P_DELAY_SEND), feeds(P_REVERB_SEND));
 }
 
 void setParam(DawState& state, AudioEngine& audio, uint8_t track, ParamId id, float value, bool fromMidi) {
@@ -430,7 +428,8 @@ void pushFullState(DawState& state, AudioEngine& audio) {
     state.patternDirty = true;
     commitPatternIfDirty(state, audio);
 
-    ensureFx(state, audio);
+    audio.unloadSong();
+    ensureFx(state, audio); // Before the sounds: the delay needs one big piece of RAM
     for (int i = 0; i < GLOBAL_PARAM_COUNT; ++i) {
         audio.setParam(0, static_cast<ParamId>(P_GLOBAL_FIRST + i), state.globals[i]);
     }

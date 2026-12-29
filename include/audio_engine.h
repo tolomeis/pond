@@ -94,8 +94,19 @@ public:
     /** @brief Returns a melodic track's `PF_FILTER` or `PF_ADSR` group to its factory patch sound. */
     void resetParams(uint8_t track, uint8_t group);
 
-    /** @brief Allocates effect memory that is about to be used (UI thread). False if RAM is too low. */
-    bool prepareFx(bool delay, bool reverb);
+    /**
+     * @brief Frees the RAM of all melodic sounds and effects, before loading a song.
+     *
+     * Without it, the old and the new sounds are in memory together for a moment, and with big ones there
+     * is not enough room. Call `setTrackPatch()` on every track right after.
+     */
+    void unloadSong();
+
+    /** @brief Allocates the memory of the effects that are about to be used. See `takeFxLowRam()`. */
+    void prepareFx(bool delay, bool reverb);
+
+    /** @brief True once after `prepareFx()` found too little RAM. */
+    bool takeFxLowRam() { return _fxLowRam.exchange(false, std::memory_order_relaxed); }
 
     /** @brief Sets the active 8-slot pattern bank (double-buffered between cores). */
     void setPatternBank(const PatternBank* pat);
@@ -356,6 +367,9 @@ private:
     uint32_t _randomState = 0x2F6E2B1U;
     uint8_t _modTrack = 0;                 ///< Track handled by the next `tickModulation()`.
     float _busGain[NUM_TRACKS] = {0};      ///< Track level reached at the end of the last block.
+    /** @brief `prepareFx()` on the audio thread. */
+    void allocateFx(bool delay, bool reverb);
+    std::atomic<bool> _fxLowRam{false};
     FxBus _fx;
     float _renderUsAvg = 0.0f;
 

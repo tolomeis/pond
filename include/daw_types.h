@@ -388,6 +388,8 @@ enum AudioCmdType : uint8_t {
     CMD_TRANSPORT_STOP,
     CMD_SET_TRACK_MUTE,
     CMD_SET_PARAM,    // paramA = track (ignored for globals), paramB = ParamId, value
+    CMD_UNLOAD_SONG,  // Frees the sounds and effects of the old song
+    CMD_PREPARE_FX,   // paramA = delay needed, paramB = reverb needed
     CMD_RESET_PARAMS, // paramA = track, paramB = PF_FILTER / PF_ADSR group back to factory patch
 };
 /**

@@ -467,10 +467,28 @@ void AudioEngine::resetParams(uint8_t track, uint8_t group) {
     sendCmd(c);
 }
 
-bool AudioEngine::prepareFx(bool delay, bool reverb) {
+void AudioEngine::unloadSong() {
+    AudioCmd c = {};
+    c.type = CMD_UNLOAD_SONG;
+    sendCmd(c);
+}
+
+void AudioEngine::prepareFx(bool delay, bool reverb) {
+    if (!_initialized) { // At startup, before the audio thread exists
+        allocateFx(delay, reverb);
+        return;
+    }
+    AudioCmd c = {};
+    c.type = CMD_PREPARE_FX;
+    c.paramA = delay ? 1 : 0;
+    c.paramB = reverb ? 1 : 0;
+    sendCmd(c);
+}
+
+void AudioEngine::allocateFx(bool delay, bool reverb) {
     const bool delayOk = !delay || _fx.prepareDelay();
     const bool reverbOk = !reverb || _fx.prepareReverb();
-    return delayOk && reverbOk;
+    if (!delayOk || !reverbOk) _fxLowRam.store(true, std::memory_order_relaxed);
 }
 
 // =============================================================================
@@ -574,7 +592,7 @@ void AudioEngine::configureSynthTrack(uint8_t track, EngineType engine, uint8_t 
     uint8_t synthCh = synthChannelForTrack(track);
     releaseSeqNotes(track);
     releasePreviewNote(track);
-    {
+    if (instrument_number_exists(synthCh, nullptr)) {
         amy_event off = amy_default_event();
         off.synth = synthCh;
         off.velocity = 0.0f; // velocity=0 with no midi_note = all-notes-off on this synth
@@ -649,6 +667,9 @@ void AudioEngine::configureSynthTrack(uint8_t track, EngineType engine, uint8_t 
             break;
     }
     amy_add_event(&e);
+    // A patch is hundreds of small changes, waiting in a pool that never shrinks once it has grown.
+    // Applying them now, instead of at the next block, keeps three patches from being in there together.
+    amy_execute_deltas();
 }
 
 /**
@@ -1004,6 +1025,24 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
             if (tr < NUM_TRACKS) memset(_ccSent[tr], CC_UNKNOWN, sizeof(_ccSent[tr]));
             break;
         }
+        case CMD_UNLOAD_SONG: {
+            for (uint8_t t = 0; t < NUM_MELODIC_TRACKS; ++t) {
+                releaseSeqNotes(t);
+                releasePreviewNote(t);
+                _pendingFilterSnapshot[t] = false; // Its patch is about to disappear
+                native::configure(t, ENGINE_JUNO, 0, nullptr); // Not one of our engines: frees their tables
+                amy_event remove = amy_default_event();
+                remove.synth = synthChannelForTrack(t);
+                remove.num_voices = 0; // AMY's way to delete a synth
+                amy_add_event(&remove);
+            }
+            amy_execute_deltas(); // Events wait until the next block. We need the RAM now
+            _fx.releaseMemory();
+            break;
+        }
+        case CMD_PREPARE_FX:
+            allocateFx(cmd.paramA != 0, cmd.paramB != 0);
+            break;
         case CMD_SKIP_STEP_ONCE: {
             uint8_t tr = cmd.paramA;
             uint8_t step = static_cast<uint8_t>(cmd.paramB);

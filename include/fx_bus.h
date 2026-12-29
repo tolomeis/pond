@@ -5,12 +5,9 @@
  * @brief Shared delay + reverb sends, small enough for the ESP32-S3's internal SRAM.
  *
  * AMY's own echo and reverb take ~260 KB and ~110 KB. These run mono, at half the sample rate, with
- * 16-bit memory: ~20 KB and ~9 KB, allocated only when a track first uses them.
- *
- * Threads: `prepare*()` are called by the UI, everything else by the audio thread.
+ * 16-bit memory: ~20 KB and ~9 KB, allocated only when a song uses them. Everything here runs on the audio thread.
  */
 
-#include <atomic>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -25,9 +22,12 @@ constexpr float busMonoGain(int channels) { return (channels == 1) ? 0.731445312
 
 class FxBus {
 public:
-    /** @brief Allocates the delay/reverb memory if needed. False when RAM is too low. */
+    /** @brief Allocates the delay/reverb memory, unless it is already there. False when RAM is too low. */
     bool prepareDelay();
     bool prepareReverb();
+
+    /** @brief Frees all the memory. The effects are silent until the next `prepare*()`. */
+    void releaseMemory();
 
     /** @brief `timeSamples` is in full-rate samples; times beyond the buffer are halved until they fit. */
     void setDelay(float timeSamples, float feedback01);
@@ -61,8 +61,8 @@ private:
     void renderDelay(int16_t* mem, int n);
     void renderReverb(int16_t* mem, int n);
 
-    std::atomic<int16_t*> _delayMem{nullptr};
-    std::atomic<int16_t*> _reverbMem{nullptr};
+    int16_t* _delayMem = nullptr;
+    int16_t* _reverbMem = nullptr;
 
     float _delayIn[MAX_HALF] = {};
     float _reverbIn[MAX_HALF] = {};

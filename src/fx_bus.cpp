@@ -30,14 +30,12 @@ inline int16_t toMem(float v) {
 
 inline float flushTiny(float v) { return (fabsf(v) < 1e-6f) ? 0.0f : v; }
 
-bool prepare(std::atomic<int16_t*>& slot, size_t samples) {
-    if (slot.load(std::memory_order_relaxed)) return true;
+bool prepare(int16_t*& mem, size_t samples) {
+    if (mem) return true;
     const size_t bytes = samples * sizeof(int16_t);
     if (platform::freeHeapBytes() < bytes + HEAP_RESERVE) return false;
-    auto* mem = static_cast<int16_t*>(calloc(samples, sizeof(int16_t)));
-    if (!mem) return false;
-    slot.store(mem, std::memory_order_release);
-    return true;
+    mem = static_cast<int16_t*>(calloc(samples, sizeof(int16_t)));
+    return mem != nullptr;
 }
 
 } // namespace
@@ -48,6 +46,13 @@ constexpr int FxBus::ALLPASS_LEN[];
 bool FxBus::prepareDelay() { return prepare(_delayMem, DELAY_LEN); }
 bool FxBus::prepareReverb() { return prepare(_reverbMem, REVERB_LEN); }
 
+void FxBus::releaseMemory() {
+    free(_delayMem);
+    free(_reverbMem);
+    _delayMem = _reverbMem = nullptr;
+    clear(); // The next notes must not start with what was left of the old tails
+}
+
 void FxBus::setDelay(float timeSamples, float feedback01) {
     float t = timeSamples * 0.5f;
     while (t > static_cast<float>(DELAY_LEN - 2)) t *= 0.5f;
@@ -56,7 +61,7 @@ void FxBus::setDelay(float timeSamples, float feedback01) {
 }
 
 void FxBus::beginBlock() {
-    if (!_delayMem.load(std::memory_order_relaxed) && !_reverbMem.load(std::memory_order_relaxed)) return;
+    if (!_delayMem && !_reverbMem) return;
     memset(_delayIn, 0, sizeof(_delayIn));
     memset(_reverbIn, 0, sizeof(_reverbIn));
 }
@@ -168,11 +173,9 @@ void FxBus::render(int32_t* buf, int frames, int channels) {
     if (frames > MAX_HALF * 2) return;
     const int n = frames / 2;
     memset(_wet, 0, sizeof(_wet));
-    int16_t* delayMem = _delayMem.load(std::memory_order_acquire);
-    int16_t* reverbMem = _reverbMem.load(std::memory_order_acquire);
-    if (delayMem) renderDelay(delayMem, n);
-    if (reverbMem) renderReverb(reverbMem, n);
-    if (!delayMem && !reverbMem) return;
+    if (_delayMem) renderDelay(_delayMem, n);
+    if (_reverbMem) renderReverb(_reverbMem, n);
+    if (!_delayMem && !_reverbMem) return;
 
     // Back to full rate with linear interpolation, same signal on every channel
     const float scale = TO_FIXED / busMonoGain(channels);
@@ -191,8 +194,8 @@ void FxBus::render(int32_t* buf, int frames, int channels) {
 }
 
 void FxBus::clear() {
-    if (int16_t* mem = _delayMem.load(std::memory_order_acquire)) memset(mem, 0, DELAY_LEN * sizeof(int16_t));
-    if (int16_t* mem = _reverbMem.load(std::memory_order_acquire)) memset(mem, 0, REVERB_LEN * sizeof(int16_t));
+    if (_delayMem) memset(_delayMem, 0, DELAY_LEN * sizeof(int16_t));
+    if (_reverbMem) memset(_reverbMem, 0, REVERB_LEN * sizeof(int16_t));
     memset(_combLp, 0, sizeof(_combLp));
     _delayLp = 0.0f;
     _delayQuiet = DELAY_LEN;
