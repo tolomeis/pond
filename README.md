@@ -14,7 +14,7 @@ Press **`Space`** to hear the demo, **`Tab`** to change screen, and `` ` `` for 
 
 ## What it does
 
-- **Four tracks**: lead, bass, keys and 808 drums. Over 270 sounds.
+- **Four tracks**: three for notes and chords, one for 808 drums. Over 270 sounds.
 - **Five engines**: Juno-6, DX7 and piano from AMY, plus Pond's own **analog** (sine to pulse in one knob) and **additive** (48 harmonics) synths.
 - **Sequencer** with accent, slide, note length and swing. Type notes in, or record them live.
 - **Song mode**: put patterns in order, with repeats, transpose and mutes for each row.

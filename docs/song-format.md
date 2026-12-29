@@ -20,7 +20,7 @@ cutoff: 52%          # 1.1k
 track 1: both, channel 3, serial
 
 [pattern 1]
-lead: C4   .    E4!  .    | G4/3 .    .    .    | C4~  E4   .    .    | .    .    .    .
+t1: C4   .    E4!  .    | G4/3 .    .    .    | C4~  E4   .    .    | C4+E4+G4:4 . . .
 bd: x...|x...|x...|x..x
 ```
 
@@ -32,7 +32,7 @@ bd: x...|x...|x...|x..x
 - Every section is optional. A file can hold only sounds, only patterns, only MIDI, or any mix of them.
 - Anything missing keeps its default value.
 - **Skip what you don't know.** Ignore unknown names, values and sections and load the rest, so that older readers can open newer files. Pond tells the user how many lines it skipped.
-- Lines are at most 254 bytes and files at most 64 KB.
+- Lines are at most 399 bytes and files at most 64 KB.
 
 ## First lines
 
@@ -45,7 +45,7 @@ bd: x...|x...|x...|x..x
 
 ## `[track 1]` to `[track 4]`
 
-Tracks 1 to 3 (lead, bass, keys) play notes. Track 4 is always `drums`.
+Tracks 1 to 3 play notes. Track 4 is always `drums`.
 
 Write `engine` first and `patch` second: each one resets the knobs to the sound it selects.
 
@@ -54,6 +54,7 @@ Write `engine` first and `patch` second: each one resets the knobs to the sound 
 | `engine` | `juno`, `dx7`, `piano`, `analog`, `additive`, `drums` |
 | `patch` | 1 to 128 (`juno`, `dx7`), 1 to 3 (`piano`), 1 to 8 (`analog`, `additive`) |
 | `muted` | `yes` or `no` |
+| `voices` | `POLY` (up to 4 notes at once) or `MONO`. Without it, track 2 is `MONO` and the others `POLY` |
 | `volume` | Percent |
 | `cutoff`, `resonance`, `filter` | Percent, percent, and `OFF`, `LP12`, `BPF`, `HPF`, `LP24`, `NTCH` or `PHSR` |
 | `attack`, `decay`, `sustain`, `release` | Percent |
@@ -90,13 +91,13 @@ The arrangement: `play` lines, in order, up to 32. Without this section Pond cyc
 ```
 [song]
 play: 1 x4
-play: 2 x2 +5 mute lead drums
+play: 2 x2 +5 mute t1 drums
 end: loop
 ```
 
 | Name | Value |
 | --- | --- |
-| `play` | Pattern number, then optionally `x1` to `x16` (repeats), `+24` to `-24` (semitones; drums are not transposed) and `mute` with one or more of `lead`, `bass`, `keys`, `drums` |
+| `play` | Pattern number, then optionally `x1` to `x16` (repeats), `+24` to `-24` (semitones; drums are not transposed) and `mute` with one or more of `t1`, `t2`, `t3`, `drums` |
 | `end` | `loop` (default) or `stop` |
 | `enabled` | `no` keeps the arrangement in the file without playing it |
 
@@ -106,18 +107,19 @@ Each pattern has 16 steps. Missing steps are empty. Use `|` and extra spaces whe
 
 `play: no` skips the pattern when Pond cycles through them. An arrangement ignores it.
 
-**Notes**: `lead`, `bass` and `keys` have one item per step, separated by spaces.
+**Notes**: `t1`, `t2` and `t3` have one item per step, separated by spaces. Older files call them `lead`, `bass` and `keys`, and readers should accept both.
 
 | Item | Meaning |
 | --- | --- |
 | `.` | Rest |
 | `C4`, `F#3`, `Eb2` | Note (`C4` is MIDI note 60) |
+| `C4+E4+G4` | Chord, up to 4 notes. A `MONO` track plays the lowest one |
 | `/1` to `/4` | Length in quarters of a step. Without it, `/2` |
 | `:2` to `:16` | Length in whole steps, instead of `/` |
 | `!` | Accent |
 | `~` | Slide |
 
-They combine in that order: `F#3/4!~`.
+They combine in that order: `F#3/4!~`, `C4+E4+G4:2!`. Length, accent and slide belong to the whole chord.
 
 **Drums**: one character per step. `x` is a hit, `X` an accented hit, `.` nothing. The lines are `bd` bass drum, `sd` snare, `cp` clap, `ch` closed hat, `oh` open hat, `lt` low tom, `cb` cowbell and `ma` maracas.
 

@@ -34,12 +34,7 @@ To start your own song: `Ctrl`+`7` for the menu, then **New Blank**.
 - **Top:** the current view, the pattern playing (`P1`, or `>2` when another one is queued), play or stop, tempo, sound level, processor load, and `M` for MIDI activity.
 - **Bottom:** the four tracks. The bar marks the active one, a line through a name means it is muted, and messages appear here for a moment.
 
-| Track | Made for | Notes at once |
-| --- | --- | --- |
-| `T1` LEAD | Melodies and chords | 4 |
-| `T2` BASS | Bass lines, gliding between notes | 1 |
-| `T3` KEYS | Chords and stabs | 2, or 4 with `ANALOG` and `ADDIT` |
-| `T4` 808 | Drums | 8 sounds |
+Tracks 1 to 3 play notes, with any engine. Each one is either `POLY`, with up to 4 notes at once, or `MONO`, with one note at a time and slides that glide, which is best for basses. You choose it in SYNTH, at the bottom of the `ENV` page. In a new song `T2` is `MONO` and the others are `POLY`. Track 4 is the drums, with 8 sounds.
 
 ## Keys that work everywhere
 
@@ -78,7 +73,7 @@ To start your own song: `Ctrl`+`7` for the menu, then **New Blank**.
 
 On the drum track, `Z X C V B N M A` play bass drum, snare, clap, closed hat, open hat, low tom, cowbell and maracas.
 
-**To record:** press `Enter` (`REC*` appears), then `Space`, and play. Notes land on the nearest step of the pattern that is playing.
+**To record:** press `Enter` (`REC*` appears), then `Space`, and play. Notes land on the nearest step of the pattern that is playing, and notes played together become a chord.
 
 ## SEQ: write notes
 
@@ -91,16 +86,19 @@ The top line chooses the pattern, in SEQ, DRUM and `AUTO`. Go up to it, then use
 | Key | What it does |
 | --- | --- |
 | Arrows | Move between steps and tracks. Down from the last track opens `AUTO` |
-| Piano keys | Write a note and go to the next step |
-| `Enter` | Turn the step on or off |
-| `[` / `]` | Move the note by a semitone, or by an octave with `Shift` |
+| Piano keys | Write a note and go to the next step. Press up to 4 together for a chord |
+| `Shift`+piano key | Add a note to this step, or take it away |
+| `Enter` | Clear the step, or write the last note or chord again |
+| `[` / `]` | Move the note or chord by a semitone, or by an octave with `Shift` |
 | `a` | Accent |
 | `l` | Slide into the next note |
 | `k` / `Shift`+`k` | Longer / shorter: 25, 50, 75 or 100% of the step, then 2 to 16 steps |
 | `Backspace` | Clear the step |
 | `Fn`+`Backspace` | Clear the whole track in this pattern |
 
-A note of 100% ends exactly when the next one starts. Longer notes can overlap others, if the track has enough voices. With one voice, a new note always cuts the old one.
+A note of 100% ends exactly when the next one starts. Longer notes can overlap others, up to 4 at once. On a `MONO` track a new note always cuts the old one, and only the lowest note of a chord plays: the others are grey.
+
+The notes of a chord share their length, accent and slide. The top right corner shows its name, such as `Cm7`.
 
 ## DRUM: write beats
 
@@ -310,7 +308,7 @@ Songs are text files in the `/pond` folder of the SD card. You can read and edit
 | Theme | One of five looks |
 | Swing | Same as in MIX. Belongs to the song |
 | Brightness | Screen brightness |
-| LED | `LEVEL` follows the volume, `BEAT` the tempo, `TRACK` the active track, `ALL TRK` shows the color of the last track that played, `RGB MIX` mixes red for drums, green for lead and keys, blue for bass |
+| LED | `LEVEL` follows the volume, `BEAT` the tempo, `TRACK` the active track, `ALL TRK` shows the color of the last track that played, `RGB MIX` mixes red for drums, green for tracks 1 and 3, blue for bass |
 | Your Name | Written as the author of your songs |
 | New Blank / Load Demo | Start over. **Unsaved work is lost** |
 | Mount SD Card | Try again after inserting a card |

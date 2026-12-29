@@ -306,13 +306,14 @@ void tour() {
         run(130, true);
     }
 
-    caption("SEQ: type notes into the steps");
+    caption("SEQ: type notes and chords into the steps");
     gState.currentEditPattern = 2;
     view(VIEW_SEQ);
     gState.seqTrack = 2;
     gState.seqStep = 0;
-    for (char c : std::string("zcbmbc")) {
-        key(c, 60, true);
+    for (const char* chord : {"zdb", "m", "xvn", "m", "zdbj", "b"}) {
+        for (const char* c = chord; *c; ++c) gRaw.charDown[static_cast<int>(*c)] = true;
+        press(60, true);
         run(270, true);
     }
 
