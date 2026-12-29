@@ -87,9 +87,8 @@ int mapDrumKeyToLane(char c) {
 }
 
 int mapMidiNoteToDrumLane(uint8_t midiNote) {
-    for (int l = 0; l < NUM_DRUM_LANES; ++l) {
-        if (DRUM_LANE_NOTES[l] == midiNote) return l;
-    }
+    const int lane = drumLaneForNote(midiNote);
+    if (lane >= 0) return lane;
     // Common GM drum kit aliases so standard MIDI controllers/pads map naturally
     switch (midiNote) {
         case 36: return 0; // GM Bass Drum 1 -> BD

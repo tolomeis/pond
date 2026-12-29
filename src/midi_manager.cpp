@@ -309,9 +309,8 @@ void MidiManager::handleChannelMessage(MidiPort port, uint8_t status, uint8_t d0
             int drumLane = -1;
             if (trIdx == DRUM_TRACK) {
                 drumLane = actions::mapMidiNoteToDrumLane(d0);
-                if (drumLane >= 0) {
-                    outNote = DRUM_LANE_NOTES[drumLane];
-                }
+                if (drumLane < 0) break; // Not one of our eight sounds
+                outNote = DRUM_LANE_NOTES[drumLane];
             }
 
             float velF = static_cast<float>(d1) / 127.0f;

@@ -259,6 +259,15 @@ private:
         int32_t samplesLeft = 0;
     };
 
+    /** @brief Creates the drum track's eight sounds in AMY. */
+    void setupDrumKit();
+
+    /** @brief Hits one drum. `velocity` is 0..1, more is cut to 1. */
+    void playDrum(int lane, float velocity);
+
+    /** @brief Starts a note from the keyboard or MIDI IN. On the drum track, notes without a sound are ignored. */
+    void playLiveNote(uint8_t track, uint8_t note, float velocity);
+
     /** @brief Audio frames that a note starting on `step` lasts, given its `MelodicStep::gate`. */
     double noteDurationSamples(uint8_t step, uint8_t gate) const;
 

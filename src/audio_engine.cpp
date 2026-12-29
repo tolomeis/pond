@@ -74,11 +74,30 @@ static_assert(TRACK_PARAM_COUNT <= 32, "_modMask holds one bit per track paramet
  */
 static constexpr uint16_t MONO_SLIDE_PORTAMENTO_MS = 65;
 
+/** @brief One drum: a sample that AMY keeps in flash, and how to play it. */
+struct DrumSound {
+    uint8_t preset; ///< AMY's number for the sample
+    uint8_t note;   ///< Pitch to play it at. 60 = as recorded, lower notes are slower and deeper
+    float gain;     ///< The samples were recorded at very different levels
+};
+
+/** @brief The sound of each lane, with the values of AMY's own 808 kit (patch 258 in its `patches.h`). */
+static const DrumSound DRUM_KIT[NUM_DRUM_LANES] = {
+    {0,  60, 4.02f},  // BD
+    {12, 45, 5.57f},  // SD
+    {3,  60, 5.30f},  // CP
+    {9,  60, 12.74f}, // CH
+    {10, 60, 7.69f},  // OH
+    {16, 61, 3.66f},  // LT
+    {8,  60, 5.21f},  // CB
+    {11, 62, 11.45f}, // MA
+};
+
 /**
  * @brief Default musical balance (base velocity) for each of the 8 drum lanes on Track 4.
  *
  * Multiplied by `0.85` (normal hit) or `1.25` (accented hit) and by Track 4's volume
- * before being sent to AMY's 808 GM drum kit. Keeps hi-hats and maracas softer than kicks/snares.
+ * before being sent to the drum kit. Keeps hi-hats and maracas softer than kicks/snares.
  */
 static const float DRUM_BASE_VEL[NUM_DRUM_LANES] = {
     0.92f, // BD - Bass Drum (Kick)
@@ -529,7 +548,7 @@ void AudioEngine::setBusEq(uint8_t bus, float lowDb, float midDb, float highDb) 
  * AMY built-in patch number ranges:
  *   - 0..127   : Juno-6 analog polyphonic patches (`ENGINE_JUNO`)
  *   - 128..255 : Yamaha DX7 6-operator FM patches (`ENGINE_DX7`)
- *   - 258      : General MIDI 808 drum kit (loaded permanently on Synth 10)
+ * The drums are not a patch: `setupDrumKit()` creates them once, on Synth 10.
  *
  * Sets `SYNTH_FLAGS_NO_NOTE_WARNINGS` so unmatched note-offs never write blocking UART logs from Core 0,
  * The mixer fader is applied to the track's bus in `busHook()`, so it is unaffected by patch swaps.
@@ -633,6 +652,53 @@ void AudioEngine::configureSynthTrack(uint8_t track, EngineType engine, uint8_t 
 }
 
 /**
+ * The kit is one AMY synth with a single voice of eight oscillators, one per drum.
+ * AMY has a ready-made kit (patch 258), but it creates 38 oscillators, about 660 bytes each.
+ */
+void AudioEngine::setupDrumKit() {
+    amy_event kit = amy_default_event();
+    kit.synth = AMY_MIDI_CHANNEL_DRUMS;
+    kit.num_voices = 1;
+    kit.oscs_per_voice = NUM_DRUM_LANES;
+    kit.synth_flags = SYNTH_FLAGS_IGNORE_NOTE_OFFS | SYNTH_FLAGS_NO_NOTE_WARNINGS; // Samples play to their end
+    kit.bus = DRUM_TRACK;
+    amy_add_event(&kit);
+
+    for (int lane = 0; lane < NUM_DRUM_LANES; ++lane) {
+        amy_event sound = amy_default_event();
+        sound.synth = AMY_MIDI_CHANNEL_DRUMS;
+        sound.osc = static_cast<uint16_t>(lane);
+        sound.bus = DRUM_TRACK;
+        sound.wave = PCM;
+        sound.preset = DRUM_KIT[lane].preset;
+        amy_add_event(&sound);
+    }
+    setBusEq(DRUM_TRACK, 7.0f, -3.0f, -3.0f); // Punchy low end
+}
+
+void AudioEngine::playDrum(int lane, float velocity) {
+    if (lane < 0 || lane >= NUM_DRUM_LANES) return;
+    amy_event hit = amy_default_event();
+    hit.synth = AMY_MIDI_CHANNEL_DRUMS;
+    hit.osc = static_cast<uint16_t>(lane); // Without it, AMY would play all eight at once
+    hit.midi_note = DRUM_KIT[lane].note;
+    hit.velocity = std::min(velocity, 1.0f) * DRUM_KIT[lane].gain;
+    amy_add_event(&hit);
+}
+
+void AudioEngine::playLiveNote(uint8_t track, uint8_t note, float velocity) {
+    if (track == DRUM_TRACK) {
+        playDrum(drumLaneForNote(note), velocity);
+        return;
+    }
+    amy_event e = amy_default_event();
+    e.synth = synthChannelForTrack(track);
+    e.midi_note = note;
+    e.velocity = velocity; // The track's mix level is applied in `busHook()`
+    amy_add_event(&e);
+}
+
+/**
  * @brief Initializes the AMY synthesizer engine inside the Core 0 task.
  *
  * Memory & CPU tuning for ESP32-S3FN8 (320 KB internal DRAM, no PSRAM):
@@ -690,21 +756,7 @@ void AudioEngine::initAmy() {
     // Apply initial Master Volume via AMY's pre-clipper bus gain
     applyMasterVolume();
 
-    // Track 3 (Synth 10): Built-in 808 GM Drum Kit (always loaded)
-    {
-        amy_event e = amy_default_event();
-        e.synth = AMY_MIDI_CHANNEL_DRUMS;
-        e.patch_number = 258;
-        // Patch 258 defines `if3` (NOTES_VIA_MIDI | IGNORE_NOTE_OFFS). AMY *replaces* the synth
-        // flags with this event's value after loading, so we must restate the kit's own flags:
-        // without NOTES_VIA_MIDI every drum note fires all of the kit's PCM oscs at once
-        // (wall of noise -> render overload -> AMY failsafe resets every synth -> silence).
-        e.synth_flags = SYNTH_FLAGS_NOTES_VIA_MIDI | SYNTH_FLAGS_IGNORE_NOTE_OFFS |
-                        SYNTH_FLAGS_NO_NOTE_WARNINGS;
-        e.bus = DRUM_TRACK;
-        amy_add_event(&e);
-        setBusEq(DRUM_TRACK, 7.0f, -3.0f, -3.0f); // Punchy low end
-    }
+    setupDrumKit();
 
     // Tracks 0..2 (Synths 1..3): Load initial engines & patches from DawState
     for (uint8_t t = 0; t < NUM_MELODIC_TRACKS; ++t) {
@@ -831,11 +883,7 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
                     _trackPortamento[tr] = 0;
                 }
 
-                amy_event e = amy_default_event();
-                e.synth = synthChannelForTrack(tr);
-                e.midi_note = cmd.note;
-                e.velocity = cmd.value; // Track mix level is applied in `busHook()`
-                amy_add_event(&e);
+                playLiveNote(tr, cmd.note, cmd.value);
                 if (tr < NUM_MELODIC_TRACKS && voicesForTrack(tr) == 1) {
                     _monoLastNote[tr] = static_cast<int8_t>(cmd.note);
                 }
@@ -899,11 +947,7 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
 
             const TrackOutRoute route = midiRouteForTrack(tr);
             if (route != ROUTE_EXT) {
-                amy_event e = amy_default_event();
-                e.synth = synthChannelForTrack(tr);
-                e.midi_note = cmd.note;
-                e.velocity = cmd.value;
-                amy_add_event(&e);
+                playLiveNote(tr, cmd.note, cmd.value);
             }
             if (route != ROUTE_INT &&
                 (_midiOutFlags.load(std::memory_order_relaxed) & MIDI_FLAG_OUT_LIVE)) {
@@ -1464,11 +1508,7 @@ void AudioEngine::triggerStep(uint8_t step) {
                     float v = DRUM_BASE_VEL[lane] * (isAcc ? 1.25f : 0.85f);
                     if (v > 1.0f) v = 1.0f;
                     if (drRoute != ROUTE_EXT) {
-                        amy_event e = amy_default_event();
-                        e.synth = AMY_MIDI_CHANNEL_DRUMS;
-                        e.midi_note = DRUM_LANE_NOTES[lane];
-                        e.velocity = v;
-                        amy_add_event(&e);
+                        playDrum(lane, v);
                     }
                     if (drMidiOut) {
                         int v7 = static_cast<int>(v * 127.0f + 0.5f);

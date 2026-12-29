@@ -39,10 +39,7 @@ static constexpr uint8_t NUM_PATTERNS = 8;
 static constexpr int SONG_TITLE_LEN = 32;     // Text sizes include the final NUL
 static constexpr int SONG_AUTHOR_LEN = 24;
 static constexpr int SONG_LICENSE_LEN = 24;
-/**
- * @brief GM MIDI note numbers for each of the 8 drum lanes in AMY's built-in
- *        808 drum kit (patch 258 loaded on AMY synth channel 10).
- */
+/** @brief General MIDI note of each drum lane, for the keyboard, MIDI IN/OUT and song files. */
 static constexpr uint8_t DRUM_LANE_NOTES[NUM_DRUM_LANES] = {
     35, // 0: BD (Bass Drum / Kick)
     38, // 1: SD (Snare Drum)
@@ -53,6 +50,12 @@ static constexpr uint8_t DRUM_LANE_NOTES[NUM_DRUM_LANES] = {
     56, // 6: CB (Cowbell)
     70  // 7: MA (Maraca)
 };
+
+/** @brief Lane whose note is exactly `note`, or -1: Pond only loads these eight sounds. */
+constexpr int drumLaneForNote(uint8_t note) {
+    for (int lane = 0; lane < NUM_DRUM_LANES; ++lane) if (DRUM_LANE_NOTES[lane] == note) return lane;
+    return -1;
+}
 
 // `static const char* const` stores BOTH the string text and pointer array in Flash (.rodata),
 // using 0 bytes of ESP32 SRAM.
