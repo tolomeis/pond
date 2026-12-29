@@ -67,8 +67,8 @@ static_assert(TRACK_PARAM_COUNT <= 32, "_modMask holds one bit per track paramet
  *   AMY's `reset_modosc()` does not initialize `mod_synthinfo::last_logfreq`. On multi-voice
  *   synths (`voices > 1`), a freshly allocated voice can have uninitialized `last_logfreq`
  *   (NaN/huge pitch) if portamento is enabled on its first note.
- *   On 1-voice synths (`T2 BASS`, `voices == 1`) with TB-303 slides, `glideIn` ONLY fires when
- *   `prevNote >= 0`—meaning the single voice has already rendered at least one block with
+ *   On 1-voice synths (MONO tracks) with TB-303 slides, `playStep()` ONLY glides when the note it
+ *   slides from is still sounding, meaning the single voice has already rendered at least one block with
  *   `portamento_alpha == 0` and written a valid finite `last_logfreq`! So we safely enable
  *   real 65 ms AMY pitch glide on 1-voice tracks while using clean legato overlap on poly tracks.
  */
@@ -305,13 +305,11 @@ void AudioEngine::noteOff(uint8_t track, uint8_t note, bool fromMidi) {
     sendCmd(c);
 }
 
-void AudioEngine::previewNote(uint8_t track, uint8_t note, float velocity, uint16_t durationMs) {
+void AudioEngine::previewStep(uint8_t track, const MelodicStep& step) {
     AudioCmd c = {};
-    c.type = CMD_PREVIEW_NOTE;
+    c.type = CMD_PREVIEW_STEP;
     c.paramA = track;
-    c.note = note;
-    c.paramB = durationMs;
-    c.value = velocity;
+    memcpy(c.chord, step.notes, sizeof(c.chord));
     sendCmd(c);
 }
 
@@ -511,10 +509,10 @@ void AudioEngine::audioTaskEntry(void* arg) {
 /**
  * @brief Maps Pond's 0-based track index to AMY's 1-based MIDI/synth channel.
  *
- *   Track 0 (LEAD)  -> Synth 1
- *   Track 1 (BASS)  -> Synth 2
- *   Track 2 (KEYS)  -> Synth 3
- *   Track 3 (DRUMS) -> Synth 10 (`AMY_MIDI_CHANNEL_DRUMS`, standard General MIDI drums channel)
+ *   Track 0 (T1)    -> Synth 1
+ *   Track 1 (T2)    -> Synth 2
+ *   Track 2 (T3)    -> Synth 3
+ *   Track 3 (drums) -> Synth 10 (`AMY_MIDI_CHANNEL_DRUMS`, standard General MIDI drums channel)
  */
 uint8_t AudioEngine::synthChannelForTrack(uint8_t track) const {
     switch (track) {
@@ -526,14 +524,24 @@ uint8_t AudioEngine::synthChannelForTrack(uint8_t track) const {
     }
 }
 
-uint8_t AudioEngine::voiceCount(uint8_t track, EngineType engine) {
-    if (track >= NUM_MELODIC_TRACKS || track == 1) return 1; // T2 is the mono bass
-    if (isNativeEngine(engine)) return 4;                    // One cheap oscillator per voice
-    return (track == 2) ? 2 : 4;
+uint8_t AudioEngine::voicesForTrack(uint8_t track) const {
+    return (track >= NUM_MELODIC_TRACKS || _tracks[track].isMono()) ? 1 : VOICES_PER_TRACK;
 }
 
-uint8_t AudioEngine::voicesForTrack(uint8_t track) const {
-    return (track < NUM_MELODIC_TRACKS) ? voiceCount(track, _tracks[track].engine) : 1;
+void AudioEngine::setMono(uint8_t track, bool mono) {
+    if (track >= NUM_MELODIC_TRACKS || _tracks[track].isMono() == mono) return;
+    TrackConfig knobs = _tracks[track];
+    knobs.p[P_VOICES] = mono ? 1.0f : 0.0f;
+    _tracks[track].p[P_VOICES] = knobs.p[P_VOICES];
+    // While a song loads there is no synth yet: `setTrackPatch()` will create it with the right voices
+    if (!instrument_number_exists(synthChannelForTrack(track), nullptr)) return;
+
+    // AMY can't change the voices of a synth: load the patch again, then put the knobs back where they were
+    configureSynthTrack(track, knobs.engine, knobs.patchIdx);
+    if (_pendingFilterSnapshot[track]) snapshotFactoryFilter(track); // Before our filter covers the patch's own
+    _tracks[track] = knobs;
+    syncEffective(track);
+    applyParamGroups(track, PF_FILTER | PF_ADSR | PF_OSC);
 }
 
 void AudioEngine::applyMasterVolume() {
@@ -666,10 +674,12 @@ void AudioEngine::configureSynthTrack(uint8_t track, EngineType engine, uint8_t 
             e.patch_number = 0;
             break;
     }
+    const uint32_t failuresBefore = amy_get_oom_count();
     amy_add_event(&e);
     // A patch is hundreds of small changes, waiting in a pool that never shrinks once it has grown.
     // Applying them now, instead of at the next block, keeps three patches from being in there together.
     amy_execute_deltas();
+    if (amy_get_oom_count() != failuresBefore) _soundLowRam.store(true, std::memory_order_relaxed);
 }
 
 /**
@@ -832,6 +842,10 @@ void AudioEngine::sendNoteOff(uint8_t track, int8_t note, uint8_t midiFlag) {
         amy_add_event(&off);
         if (mono) _monoLastNote[track] = -1;
     }
+    sendMidiNoteOff(track, note, midiFlag);
+}
+
+void AudioEngine::sendMidiNoteOff(uint8_t track, int8_t note, uint8_t midiFlag) {
     if ((_midiOutFlags.load(std::memory_order_relaxed) & midiFlag) && midiRouteForTrack(track) != ROUTE_INT) {
         pushMidiOut(3, static_cast<uint8_t>(0x80U | midiChannelForTrack(track)), static_cast<uint8_t>(note & 0x7F), 0,
                     midiPortsForTrack(track));
@@ -842,7 +856,6 @@ void AudioEngine::releaseHeldNote(uint8_t track, HeldNote& held) {
     if (held.note < 0) return;
     sendNoteOff(track, held.note, MIDI_FLAG_OUT_SEQ);
     held = HeldNote{};
-    if (&held == &_heldNotes[track][_newestHeld[track]]) _seqSlideFromPrev[track] = false; // Nothing left to slide from
 }
 
 void AudioEngine::releaseSeqNotes(uint8_t track) {
@@ -854,25 +867,29 @@ AudioEngine::HeldNote& AudioEngine::makeRoomForNote(uint8_t track, int8_t note) 
     // A 100% note ends exactly where the next one starts, but its countdown may be a block or two late
     constexpr int32_t ENDING_NOW = 2 * AMY_BLOCK_SIZE;
     const bool mono = voicesForTrack(track) == 1;
-    HeldNote* room = &_heldNotes[track][0];
+    HeldNote* room = nullptr;
     for (HeldNote& held : _heldNotes[track]) {
+        if (held.fromLastStep) continue; // Another note of the same chord, just started
         if (mono || held.note == note || held.samplesLeft <= ENDING_NOW) releaseHeldNote(track, held);
-        if (held.samplesLeft < room->samplesLeft) room = &held; // Free slots have 0 left
+        if (!room || held.samplesLeft < room->samplesLeft) room = &held; // Free slots have 0 left
     }
+    if (!room) room = &_heldNotes[track][0]; // Can't happen: a chord has no more notes than there are slots
     releaseHeldNote(track, *room); // All slots busy: drop the note closest to its end
     return *room;
 }
 
 void AudioEngine::releasePreviewNote(uint8_t track) {
-    if (track >= NUM_MELODIC_TRACKS || _previewNote[track] < 0) return;
-    sendNoteOff(track, _previewNote[track], MIDI_FLAG_OUT_LIVE);
-    _previewNote[track] = -1;
+    if (track >= NUM_MELODIC_TRACKS) return;
+    for (uint8_t& note : _previewNotes[track]) {
+        if (note != 0) sendNoteOff(track, static_cast<int8_t>(note), MIDI_FLAG_OUT_LIVE);
+        note = 0;
+    }
     _previewRemain[track] = 0;
 }
 
 void AudioEngine::advancePreviewGates(uint32_t samplesRendered) {
     for (uint8_t t = 0; t < NUM_MELODIC_TRACKS; ++t) {
-        if (_previewNote[t] >= 0 && _previewRemain[t] > 0) {
+        if (_previewRemain[t] > 0) {
             _previewRemain[t] -= static_cast<int32_t>(samplesRendered);
             if (_previewRemain[t] <= 0) {
                 releasePreviewNote(t);
@@ -896,13 +913,7 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
             const TrackOutRoute route = midiRouteForTrack(tr);
             if (route != ROUTE_EXT) {
                 // Live notes use clean non-gliding attack unless a sequencer slide sets portamento
-                if (tr < NUM_MELODIC_TRACKS && _trackPortamento[tr] != 0) {
-                    amy_event p = amy_default_event();
-                    p.synth = synthChannelForTrack(tr);
-                    p.portamento_ms = 0;
-                    amy_add_event(&p);
-                    _trackPortamento[tr] = 0;
-                }
+                if (tr < NUM_MELODIC_TRACKS) setPortamento(tr, 0);
 
                 playLiveNote(tr, cmd.note, cmd.value);
                 if (tr < NUM_MELODIC_TRACKS && voicesForTrack(tr) == 1) {
@@ -925,7 +936,7 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
             uint8_t tr = (cmd.paramA < NUM_TRACKS) ? cmd.paramA : 0;
             const TrackOutRoute route = midiRouteForTrack(tr);
             if (route != ROUTE_EXT) {
-                // On 1-voice synths (T2 BASS), ignore stale key releases that don't match the sounding note
+                // On 1-voice synths (MONO tracks), ignore stale key releases that don't match the sounding note
                 bool sendOff = true;
                 if (tr < NUM_MELODIC_TRACKS && voicesForTrack(tr) == 1) {
                     if (_monoLastNote[tr] != static_cast<int8_t>(cmd.note)) {
@@ -950,45 +961,32 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
             }
             break;
         }
-        case CMD_PREVIEW_NOTE: {
-            uint8_t tr = (cmd.paramA < NUM_TRACKS) ? cmd.paramA : 0;
-            if (_tracks[tr].muted) break;
-
-            if (tr < NUM_MELODIC_TRACKS) {
-                // Release any previous audition note immediately so rapid step-entry/transpose never stacks voices
-                releasePreviewNote(tr);
-                if (_trackPortamento[tr] != 0) {
-                    amy_event p = amy_default_event();
-                    p.synth = synthChannelForTrack(tr);
-                    p.portamento_ms = 0;
-                    amy_add_event(&p);
-                    _trackPortamento[tr] = 0;
-                }
-            }
+        case CMD_PREVIEW_STEP: {
+            const uint8_t tr = cmd.paramA;
+            if (tr >= NUM_MELODIC_TRACKS || _tracks[tr].muted) break;
+            constexpr float VELOCITY = 0.75f;
+            constexpr int32_t LENGTH = AMY_SAMPLE_RATE * 180 / 1000; // 180 ms
+            // Release the notes of the previous one right away, so that typing fast never piles up voices
+            releasePreviewNote(tr);
+            setPortamento(tr, 0);
 
             const TrackOutRoute route = midiRouteForTrack(tr);
-            if (route != ROUTE_EXT) {
-                playLiveNote(tr, cmd.note, cmd.value);
-            }
-            if (route != ROUTE_INT &&
-                (_midiOutFlags.load(std::memory_order_relaxed) & MIDI_FLAG_OUT_LIVE)) {
-                int v7 = static_cast<int>(cmd.value * 127.0f + 0.5f);
-                if (v7 < 1) v7 = 1;
-                if (v7 > 127) v7 = 127;
-                pushMidiOut(3, static_cast<uint8_t>(0x90U | midiChannelForTrack(tr)),
-                            static_cast<uint8_t>(cmd.note & 0x7F), static_cast<uint8_t>(v7), midiPortsForTrack(tr));
-            }
-
-            if (tr < NUM_MELODIC_TRACKS) {
-                uint16_t durMs = (cmd.paramB >= 20) ? cmd.paramB : 180;
-                _previewNote[tr] = static_cast<int8_t>(cmd.note);
-                _previewRemain[tr] = static_cast<int32_t>(
-                    (static_cast<uint64_t>(durMs) * AMY_SAMPLE_RATE) / 1000ULL
-                );
-                if (route != ROUTE_EXT && voicesForTrack(tr) == 1) {
-                    _monoLastNote[tr] = static_cast<int8_t>(cmd.note);
+            const bool midiOut = route != ROUTE_INT &&
+                (_midiOutFlags.load(std::memory_order_relaxed) & MIDI_FLAG_OUT_LIVE);
+            const bool mono = voicesForTrack(tr) == 1;
+            for (int i = 0; i < (mono ? 1 : MAX_CHORD_NOTES) && cmd.chord[i] != 0; ++i) {
+                const uint8_t note = cmd.chord[i];
+                if (route != ROUTE_EXT) {
+                    playLiveNote(tr, note, VELOCITY);
+                    if (mono) _monoLastNote[tr] = static_cast<int8_t>(note);
                 }
+                if (midiOut) {
+                    pushMidiOut(3, static_cast<uint8_t>(0x90U | midiChannelForTrack(tr)), note,
+                                ccValue(VELOCITY), midiPortsForTrack(tr));
+                }
+                _previewNotes[tr][i] = note;
             }
+            _previewRemain[tr] = LENGTH;
             _telemetry.trackPulse[tr] = 255;
             break;
         }
@@ -1003,7 +1001,7 @@ void AudioEngine::applyCmd(const AudioCmd& cmd) {
                 for (HeldNote& held : _heldNotes[t]) held = HeldNote{};
                 _monoLastNote[t] = -1;
                 _seqSlideFromPrev[t] = false;
-                _previewNote[t] = -1;
+                memset(_previewNotes[t], 0, sizeof(_previewNotes[t]));
                 _previewRemain[t] = 0;
             }
             _fx.clear();
@@ -1145,6 +1143,10 @@ void AudioEngine::setParamValue(uint8_t track, uint8_t id, float value) {
         return;
     }
     if (!isTrackParam(id) || track >= NUM_TRACKS) return;
+    if (id == P_VOICES) {
+        setMono(track, value > 0.5f);
+        return;
+    }
     const uint8_t flags = paramDef(id).flags;
     if ((flags & PF_MELODIC) && track >= NUM_MELODIC_TRACKS) return;
 
@@ -1416,23 +1418,96 @@ void AudioEngine::advancePattern(bool advance, bool loop) {
     _telemetry.playingPattern = _currentPlayPattern;
 }
 
+void AudioEngine::setPortamento(uint8_t track, uint16_t ms) {
+    if (_trackPortamento[track] == ms) return;
+    amy_event e = amy_default_event();
+    e.synth = synthChannelForTrack(track);
+    e.portamento_ms = ms;
+    amy_add_event(&e);
+    _trackPortamento[track] = ms;
+}
+
+void AudioEngine::startSeqNote(uint8_t track, uint8_t note, bool accent) {
+    if (track >= NUM_MELODIC_TRACKS) return;
+    const TrackOutRoute route = midiRouteForTrack(track);
+    if (route != ROUTE_EXT) { // The mix level is applied later, in `busHook()`
+        amy_event e = amy_default_event();
+        e.synth = synthChannelForTrack(track);
+        e.midi_note = note;
+        e.velocity = accent ? 0.92f : 0.62f;
+        amy_add_event(&e);
+        if (voicesForTrack(track) == 1) _monoLastNote[track] = static_cast<int8_t>(note);
+    }
+    if (route != ROUTE_INT && (_midiOutFlags.load(std::memory_order_relaxed) & MIDI_FLAG_OUT_SEQ)) {
+        pushMidiOut(3, static_cast<uint8_t>(0x90U | midiChannelForTrack(track)), note, accent ? 117 : 80,
+                    midiPortsForTrack(track));
+    }
+}
+
+/**
+ * Slides work like on a TB-303: `STEP_SLIDE` ties a step to the next one that has notes.
+ *   - A step that slides lasts at least 105% of its length, so its notes still sound when the next step starts.
+ *   - The next step starts first, and only then are the old notes released. On a MONO track, AMY glides
+ *     the pitch of its only voice. On a POLY track the two overlap, without a gap.
+ */
+void AudioEngine::playStep(uint8_t track, uint8_t step, const MelodicStep& notes) {
+    const bool mono = voicesForTrack(track) == 1;
+    const bool accent = (notes.flags & STEP_ACCENT) != 0;
+    const bool slideOut = (notes.flags & STEP_SLIDE) != 0;
+
+    // 1. The notes we slide from, if any still sound. Their slots are free from now on
+    int8_t slideFrom[MAX_HELD_NOTES];
+    int slideFromCount = 0;
+    for (HeldNote& held : _heldNotes[track]) {
+        if (_seqSlideFromPrev[track] && held.fromLastStep && held.note >= 0) {
+            slideFrom[slideFromCount++] = held.note;
+            held = HeldNote{};
+        }
+        held.fromLastStep = false;
+    }
+    setPortamento(track, (mono && slideFromCount > 0) ? MONO_SLIDE_PORTAMENTO_MS : 0);
+
+    // 2. The new notes. With one voice, only the lowest of a chord is heard
+    double duration = noteDurationSamples(step, notes.gate);
+    if (slideOut) duration = std::max(duration, stepDurationSamples(step) * 1.05);
+    const int count = mono ? 1 : notes.count();
+    int8_t started[MAX_CHORD_NOTES];
+    for (int i = 0; i < count; ++i) {
+        started[i] = static_cast<int8_t>(transposeNote(notes.notes[i], _barTranspose));
+        // A note that slides into itself is struck again. AMY reuses its voice, but MIDI gear needs to see it end
+        if (std::find(slideFrom, slideFrom + slideFromCount, started[i]) != slideFrom + slideFromCount) {
+            sendMidiNoteOff(track, started[i], MIDI_FLAG_OUT_SEQ);
+        }
+        HeldNote& slot = makeRoomForNote(track, started[i]);
+        startSeqNote(track, static_cast<uint8_t>(started[i]), accent);
+        slot.note = started[i];
+        slot.samplesLeft = static_cast<int32_t>(duration);
+        slot.fromLastStep = true;
+    }
+
+    // 3. The end of the old notes. Those that are also in the new chord go on: a note-off would cut them
+    for (int i = 0; i < slideFromCount; ++i) {
+        if (std::find(started, started + count, slideFrom[i]) == started + count) {
+            sendNoteOff(track, slideFrom[i], MIDI_FLAG_OUT_SEQ);
+        }
+    }
+    _seqSlideFromPrev[track] = slideOut;
+    _telemetry.trackPulse[track] = accent ? 255 : 200;
+}
+
 /**
  * @brief Triggers all melodic notes and drum hits scheduled on `step` (0..15).
  */
 void AudioEngine::triggerStep(uint8_t step) {
     _telemetry.stepPos = packStepPos(step, 0);
-    const double stepSamples = stepDurationSamples(step);
 
     //! at start of this function, _currentPlayPattern should already be set.
     const PatternBank* patBank = _patternBankPtr.load(std::memory_order_acquire);
     if (!patBank) return;
     const Pattern* pat = &patBank->slots[_currentPlayPattern];
     // -------------------------------------------------------------------------
-    // Melodic Tracks 0..2 (LEAD, BASS, KEYS) — TB-303 slide convention
+    // Melodic tracks 0..2
     // -------------------------------------------------------------------------
-    // `STEP_SLIDE` on step N ties & glides FROM step N INTO step N+1:
-    //   - `slideOut` = this step lasts at least 105% of its length and flags `_seqSlideFromPrev[t] = true`.
-    //   - `glideIn`  = previous step had `STEP_SLIDE` AND is still sounding (`prevNote >= 0`).
     for (uint8_t t = 0; t < NUM_MELODIC_TRACKS; ++t) {
         uint16_t stepBit = static_cast<uint16_t>(1U << step);
         if (_recSkipMelodic[t] & stepBit) {
@@ -1446,83 +1521,8 @@ void AudioEngine::triggerStep(uint8_t step) {
             _seqSlideFromPrev[t] = false;
             continue;
         }
-
-        const MelodicStep& st = pat->melodic[t][step];
-        if (st.note == 0) continue; // Rest: notes already sounding end by themselves
-        const uint8_t note = transposeNote(st.note, _barTranspose);
-
-        bool accent   = (st.flags & STEP_ACCENT) != 0;
-        bool slideOut = (st.flags & STEP_SLIDE) != 0;
-        HeldNote& newest = _heldNotes[t][_newestHeld[t]];
-        const int8_t prevNote = newest.note;
-        const bool glideIn = _seqSlideFromPrev[t] && (prevNote >= 0);
-        uint8_t voices = voicesForTrack(t);
-        uint8_t synthCh = synthChannelForTrack(t);
-        const TrackOutRoute route = midiRouteForTrack(t);
-
-        // Without a slide, notes that end here are released BEFORE the new one starts (clean separation).
-        // With one, the new note takes over the slot of the note it slides from.
-        HeldNote& slot = glideIn ? newest : makeRoomForNote(t, static_cast<int8_t>(note));
-        for (HeldNote& held : _heldNotes[t]) { // An older long note on this pitch would end the new one too early
-            if (&held != &slot && held.note == static_cast<int8_t>(note)) releaseHeldNote(t, held);
-        }
-
-        if (route != ROUTE_EXT) {
-            // Safe AMY portamento glide: only enabled on 1-voice tracks when gliding from an
-            // already-sounding note (guarantees AMY's `last_logfreq` was initialized by the prior note!).
-            uint16_t wantPortamento = (glideIn && voices == 1) ? MONO_SLIDE_PORTAMENTO_MS : 0;
-            if (_trackPortamento[t] != wantPortamento) {
-                amy_event p = amy_default_event();
-                p.synth = synthCh;
-                p.portamento_ms = wantPortamento;
-                amy_add_event(&p);
-                _trackPortamento[t] = wantPortamento;
-            }
-
-            // Trigger the new note on AMY (track mix level is applied in `busHook()`)
-            amy_event e = amy_default_event();
-            e.synth = synthCh;
-            e.midi_note = note;
-            e.velocity = accent ? 0.92f : 0.62f;
-            amy_add_event(&e);
-
-            if (voices == 1) {
-                _monoLastNote[t] = static_cast<int8_t>(note);
-            }
-
-            // Legato overlap on POLYPHONIC tracks (voices > 1): fire new note FIRST, then release prev.
-            // On 1-voice tracks (T2 BASS), AMY steals the single voice automatically; sending a
-            // trailing note-off for `prevNote` would kill the newly triggered gliding bass note!
-            if (glideIn && voices > 1 && prevNote >= 0 && prevNote != static_cast<int8_t>(note)) {
-                amy_event off = amy_default_event();
-                off.synth = synthCh;
-                off.midi_note = static_cast<uint8_t>(prevNote);
-                off.velocity = 0.0f;
-                amy_add_event(&off);
-            }
-        }
-
-        const bool midiOutSeq = (route != ROUTE_INT) &&
-            ((_midiOutFlags.load(std::memory_order_relaxed) & MIDI_FLAG_OUT_SEQ) != 0);
-        if (midiOutSeq) {
-            uint8_t mch = midiChannelForTrack(t);
-            pushMidiOut(3, static_cast<uint8_t>(0x90U | mch),
-                        static_cast<uint8_t>(note & 0x7F),
-                        accent ? 117 : 80, midiPortsForTrack(t));
-            if (glideIn && prevNote >= 0 && prevNote != static_cast<int8_t>(note)) {
-                pushMidiOut(3, static_cast<uint8_t>(0x80U | mch),
-                            static_cast<uint8_t>(prevNote & 0x7F), 0, midiPortsForTrack(t));
-            }
-        }
-
-        // Schedule the note-off. A slide needs the note still sounding when the next step arrives
-        double duration = noteDurationSamples(step, st.gate);
-        if (slideOut) duration = std::max(duration, stepSamples * 1.05);
-        slot.note = static_cast<int8_t>(note);
-        slot.samplesLeft = static_cast<int32_t>(duration);
-        _newestHeld[t] = static_cast<uint8_t>(&slot - _heldNotes[t]);
-        _seqSlideFromPrev[t] = slideOut;
-        _telemetry.trackPulse[t] = accent ? 255 : 200;
+        const MelodicStep& notes = pat->melodic[t][step];
+        if (!notes.empty()) playStep(t, step, notes); // On a rest, notes already sounding end by themselves
     }
 
     // -------------------------------------------------------------------------

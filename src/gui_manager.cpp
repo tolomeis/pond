@@ -5,6 +5,7 @@
  */
 
 #include "gui_manager.h"
+#include "patch_names.h"
 #include "platform_hal.h"
 #include "ui_widgets.h"
 #include "view_registry.h"
@@ -268,11 +269,11 @@ void GuiManager::drawBottomStrip(const DawState& state, const AudioTelemetry& te
         _canvas.fillRect(x + 2, 127, 3, 3, dotCol);
 
         char lbl[8];
-        snprintf(lbl, sizeof(lbl), "%d:%s", t + 1, TRACK_SHORT_NAMES[t]);
+        snprintf(lbl, sizeof(lbl), "%d:%s", t + 1, ENGINE_TAGS[state.tracks[t].engine]);
         _canvas.setTextColor(muted ? _pal.border : (active ? _pal.text : _pal.muted));
         _canvas.drawString(lbl, x + 9, 125);
         if (muted) {
-            _canvas.drawFastHLine(x + 8, 128, 26, _pal.coral);
+            _canvas.drawFastHLine(x + 8, 128, static_cast<int>(strlen(lbl)) * 6 + 2, _pal.coral);
         }
         x += 50;
     }

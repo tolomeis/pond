@@ -75,9 +75,9 @@ int8_t resolveMidiInTrack(const DawState& state, MidiPort port, uint8_t ch0) {
     }
     if (mode == MIDI_IN_MULTI) {
         switch (ch0) {
-            case 0: return 0;          // MIDI Ch 1  -> T1 LEAD
-            case 1: return 1;          // MIDI Ch 2  -> T2 BASS
-            case 2: return 2;          // MIDI Ch 3  -> T3 KEYS
+            case 0: return 0;          // MIDI Ch 1  -> T1
+            case 1: return 1;          // MIDI Ch 2  -> T2
+            case 2: return 2;          // MIDI Ch 3  -> T3
             case 9: return DRUM_TRACK; // MIDI Ch 10 -> T4 808 Drums
             default: return -1;
         }

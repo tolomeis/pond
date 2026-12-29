@@ -17,6 +17,9 @@ static const char* const ENGINE_SHORT_NAMES[ENGINE_COUNT] = {
     "JUNO", "DX7", "PIANO", "ANALOG", "ADDIT", "808DR"
 };
 
+/** @brief Up to four letters, for tight places. */
+static const char* const ENGINE_TAGS[ENGINE_COUNT] = {"JUNO", "DX7", "PNO", "ANLG", "ADDT", "DRUM"};
+
 // Authentic AMY Juno-6 patch names (AMY patch numbers 0..39; 40..127 fall back to numbered label)
 static const char* const JUNO_PRESET_NAMES[] = {
     "Brass Set 1", "Brass Swell", "Trumpet",     "Flutes",

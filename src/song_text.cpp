@@ -27,13 +27,22 @@ const char* const TRACK_KEYS[P_OSC1] = {
 const char* const ANALOG_KEYS[6] = {"shape", "width", "detune", "sub", "noise", "filter env"};
 const char* const ADDITIVE_KEYS[6] = {"bright", "even", "peak", "damp", "move", "speed"};
 const char* const EFFECT_KEYS[GLOBAL_PARAM_COUNT] = {"delay time", "delay feedback", "reverb size"};
-const char* const TRACK_WORDS[NUM_TRACKS] = {"lead", "bass", "keys", "drums"};
+const char* const TRACK_WORDS[NUM_TRACKS] = {"t1", "t2", "t3", "drums"};
+const char* const OLD_TRACK_WORDS[NUM_TRACKS] = {"lead", "bass", "keys", "drums"}; // Still read, never written
 
 bool same(const char* a, const char* b) {
     while (*a && *b) {
         if (tolower(static_cast<unsigned char>(*a++)) != tolower(static_cast<unsigned char>(*b++))) return false;
     }
     return *a == *b;
+}
+
+/** @brief Track called `word`, or -1. */
+int findTrack(const char* word) {
+    for (int t = 0; t < NUM_TRACKS; ++t) {
+        if (same(TRACK_WORDS[t], word) || same(OLD_TRACK_WORDS[t], word)) return t;
+    }
+    return -1;
 }
 
 /** @brief Text after `prefix` (any case), or null if `s` starts differently. */
@@ -55,6 +64,7 @@ char* trim(char* s) {
 /** @brief File name of a track parameter, or null if this engine has no such knob. */
 const char* paramKey(EngineType engine, uint8_t id) {
     if (id < P_OSC1) return TRACK_KEYS[id];
+    if (id == P_VOICES) return "voices";
     if (id > P_OSC6) return nullptr;
     if (engine == ENGINE_ANALOG) return ANALOG_KEYS[id - P_OSC1];
     return (engine == ENGINE_ADDITIVE) ? ADDITIVE_KEYS[id - P_OSC1] : nullptr;
@@ -109,27 +119,40 @@ bool parseParam(EngineType engine, uint8_t id, const char* s, float& out) {
     return false;
 }
 
-/** @brief `C4`, `F#3`, `Eb2`, optionally followed by `/1..4` (length in quarters), `!` and `~`. */
-bool parseNote(const char* s, MelodicStep& out) {
+/** @brief Reads `C4`, `F#3` or `Eb2`, and moves `s` past it. 0 if it isn't a note. */
+uint8_t parsePitch(const char*& s) {
     static const int8_t OFFSETS[7] = {9, 11, 0, 2, 4, 5, 7}; // A..G
     const char letter = static_cast<char>(toupper(static_cast<unsigned char>(*s)));
-    if (letter < 'A' || letter > 'G') return false;
+    if (letter < 'A' || letter > 'G') return 0;
     int note = OFFSETS[letter - 'A'];
     ++s;
     if (*s == '#') { ++note; ++s; }
     else if (*s == 'b') { --note; ++s; }
-    char* end = nullptr;
-    const long octave = strtol(s, &end, 10);
-    if (end == s || octave < -1 || octave > 9) return false;
-    note += static_cast<int>(octave + 1) * 12;
-    if (note < 1 || note > 127) return false;
+    // By hand: `strtol` would take the `+` that joins the notes of a chord as a sign
+    const bool below = (*s == '-');
+    if (below) ++s;
+    if (!isdigit(static_cast<unsigned char>(*s))) return 0;
+    const int octave = below ? '0' - *s : *s - '0';
+    ++s;
+    note += (octave + 1) * 12;
+    return (note >= 1 && note <= 127) ? static_cast<uint8_t>(note) : 0;
+}
+
+/** @brief A note or a chord (`C4+E4+G4`), then `/1..4` (length in quarters) or `:2..16` (in steps), `!` and `~`. */
+bool parseStep(const char* s, MelodicStep& out) {
     MelodicStep st;
-    st.note = static_cast<uint8_t>(note);
-    for (s = end; *s; ++s) {
+    while (true) {
+        const uint8_t note = parsePitch(s);
+        if (note == 0 || !st.addNote(note)) return false;
+        if (*s != '+') break;
+        ++s;
+    }
+    for (; *s; ++s) {
         if (*s == '!') st.flags |= STEP_ACCENT;
         else if (*s == '~') st.flags |= STEP_SLIDE;
         else if (*s == '/' && s[1] >= '1' && s[1] <= '4') st.gate = static_cast<uint8_t>(*++s - '0');
         else if (*s == ':') {
+            char* end = nullptr;
             const long steps = strtol(s + 1, &end, 10);
             if (end == s + 1 || steps < 2 || steps > NUM_STEPS) return false;
             st.gate = stepsToGate(static_cast<uint8_t>(steps));
@@ -182,7 +205,7 @@ private:
     Sink _sink;
     void* _ctx;
     size_t _len = 0;
-    char _buf[256];
+    char _buf[MAX_LINE];
 };
 
 /** @brief Percent with at most one decimal: exact enough to restore any knob or motion value. */
@@ -252,19 +275,24 @@ void writeTrack(Lines& out, uint8_t t, const TrackConfig& tr) {
 
 void writeNoteRow(Lines& out, const char* key, const MelodicStep* steps) {
     bool any = false;
-    for (int s = 0; s < NUM_STEPS; ++s) any |= steps[s].note != 0;
+    for (int s = 0; s < NUM_STEPS; ++s) any |= !steps[s].empty();
     if (!any) return;
     out.add("%s: ", key);
     for (int s = 0; s < NUM_STEPS; ++s) {
         const MelodicStep& st = steps[s];
-        char cell[12] = ".";
-        if (st.note > 0 && st.note <= 127) {
-            char name[8];
-            formatMidiNote(st.note, name, sizeof(name));
+        char cell[32] = ".";
+        if (!st.empty()) {
+            char chord[24] = ""; // C#4+E4+G#4
+            for (int i = 0; i < st.count(); ++i) {
+                char name[8];
+                formatMidiNote(st.notes[i], name, sizeof(name));
+                const size_t used = strlen(chord);
+                snprintf(chord + used, sizeof(chord) - used, "%s%s", i ? "+" : "", name);
+            }
             char gate[4] = "";
             if (st.gate > GATE_FULL_STEP && st.gate <= GATE_MAX) snprintf(gate, sizeof(gate), ":%u", gateToSteps(st.gate));
             else if (st.gate >= 1 && st.gate <= GATE_FULL_STEP && st.gate != 2) snprintf(gate, sizeof(gate), "/%u", st.gate);
-            snprintf(cell, sizeof(cell), "%s%s%s%s", name, gate,
+            snprintf(cell, sizeof(cell), "%s%s%s%s", chord, gate,
                      (st.flags & STEP_ACCENT) ? "!" : "", (st.flags & STEP_SLIDE) ? "~" : "");
         }
         if (s > 0 && s % 4 == 0) out.add("| ");
@@ -295,7 +323,7 @@ void writeSong(Lines& out, const PatternBank& bank) {
 }
 
 bool hasContent(const Pattern& pat) {
-    for (const auto& row : pat.melodic) for (const MelodicStep& st : row) if (st.note) return true;
+    for (const auto& row : pat.melodic) for (const MelodicStep& st : row) if (!st.empty()) return true;
     for (uint8_t m : pat.drumMask) if (m) return true;
     for (const MotionLane& lane : pat.motion) if (lane.used()) return true;
     return false;
@@ -355,6 +383,7 @@ void writeMidi(Lines& out, const MidiConfig& midi) {
 } // namespace
 
 Song::Song() {
+    tracks[1].p[P_VOICES] = 1.0f; // One MONO track to begin with, good for basses
     tracks[DRUM_TRACK] = TrackConfig(ENGINE_DRUMS, 0, paramDef(P_VOLUME).def);
     for (int i = 0; i < GLOBAL_PARAM_COUNT; ++i) globals[i] = paramDef(static_cast<uint8_t>(P_GLOBAL_FIRST + i)).def;
 }
@@ -618,7 +647,7 @@ bool Parser::parseSong(char* key, char* value) {
     }
     if (!same(key, "play")) return false;
 
-    // "3 x4 +5 mute lead drums": the pattern, then anything else in any order
+    // "3 x4 +5 mute t1 drums": the pattern, then anything else in any order
     char* save = nullptr;
     char* tok = strtok_r(value, " \t", &save);
     long n = 0;
@@ -627,8 +656,7 @@ bool Parser::parseSong(char* key, char* value) {
     row.pattern = static_cast<uint8_t>(n - 1);
     bool ok = true, muting = false;
     while ((tok = strtok_r(nullptr, " \t", &save)) != nullptr) {
-        int track = -1;
-        for (int t = 0; muting && t < NUM_TRACKS; ++t) if (same(TRACK_WORDS[t], tok)) track = t;
+        const int track = muting ? findTrack(tok) : -1;
         if (track >= 0) row.mutes |= static_cast<uint8_t>(1U << track);
         else if (same(tok, "mute")) muting = true;
         else if ((*tok == 'x' || *tok == 'X') && parseInt(tok + 1, 1, MAX_SONG_REPEATS, n)) row.repeats = static_cast<uint8_t>(n);
@@ -664,8 +692,8 @@ bool Parser::parsePattern(char* key, char* value) {
         return true;
     }
 
-    int melodic = -1;
-    for (int t = 0; t < NUM_MELODIC_TRACKS; ++t) if (same(TRACK_WORDS[t], key)) melodic = t;
+    int melodic = findTrack(key);
+    if (melodic == DRUM_TRACK) return false; // Drums have a line for each sound
     MotionLane* lane = nullptr;
     MotionLane parsed;
     if (melodic < 0) {
@@ -690,7 +718,7 @@ bool Parser::parsePattern(char* key, char* value) {
         if (s >= NUM_STEPS) return false;
         if (strcmp(tok, ".") == 0) continue;
         if (melodic >= 0) {
-            if (!parseNote(tok, pat.melodic[melodic][s])) ok = false; // One bad note stays a rest
+            if (!parseStep(tok, pat.melodic[melodic][s])) ok = false; // One bad note stays a rest
         } else {
             float v = 0.0f;
             if (parsePercent(tok, v)) parsed.val[s] = static_cast<uint8_t>(v * MOTION_SCALE + 0.5f);

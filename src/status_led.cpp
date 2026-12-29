@@ -59,7 +59,7 @@ LedColor statusLedColor(const DawState& state, const AudioTelemetry& tel) {
             for (uint8_t t = 1; t < NUM_TRACKS; ++t) if (tel.trackPulse[t] > tel.trackPulse[best]) best = t;
             return scaled(TRACK_COLORS[best], pulse(tel, best));
         }
-        case LED_MIX: { // One color channel each: red = drums, green = lead + keys, blue = bass
+        case LED_MIX: { // One color channel each: red = drums, green = T1 + T3, blue = T2
             const float green = pulse(tel, 0) > pulse(tel, 2) ? pulse(tel, 0) : pulse(tel, 2);
             return {scaled({255, 0, 0}, pulse(tel, DRUM_TRACK)).r, scaled({0, 255, 0}, green).g,
                     scaled({0, 0, 255}, pulse(tel, 1)).b};

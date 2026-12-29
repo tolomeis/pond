@@ -359,7 +359,7 @@ void bankOnDraw(PondCanvas& canvas, const UiPalette& pal,
             const uint16_t dotCol = pat.enabled ? trackColor(pal, t) : pal.border;
             for (int s = 0; s < NUM_STEPS; ++s) {
                 bool hasHit = (t < NUM_MELODIC_TRACKS)
-                    ? (pat.melodic[t][s].note > 0)
+                    ? !pat.melodic[t][s].empty()
                     : (pat.drumMask[s] != 0);
                 if (hasHit) {
                     canvas.fillRect(gx + s * 3, ty, 2, 3, dotCol);

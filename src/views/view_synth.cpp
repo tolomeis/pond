@@ -1,6 +1,6 @@
 /**
  * @file view_synth.cpp
- * @brief `VIEW_SYNTH`: Per-track sound design. Sub-pages: Pond engines (`OSC`), filter (`FLT`), amp envelope (`ENV`),
+ * @brief `VIEW_SYNTH`: Per-track sound design. Sub-pages: Pond engines (`OSC`), filter (`FLT`), amp envelope and MONO/POLY (`ENV`),
  *        LFO (`LFO`) and delay/reverb sends (`FX`).
  */
 
@@ -34,8 +34,8 @@ const PageDef PAGES[SYNTH_PAGE_COUNT] = {
     {"OSC", PF_OSC,    false, 6, {P_OSC1, P_OSC2, P_OSC3,
                                   P_OSC4, P_OSC5, P_OSC6}},
     {"FLT", PF_FILTER, false, 3, {P_FILTER_TYPE, P_CUTOFF, P_RESONANCE}},
-    {"ENV", PF_ADSR,   false, 4, {P_ENV_ATTACK, P_ENV_DECAY,
-                                  P_ENV_SUSTAIN, P_ENV_RELEASE}},
+    {"ENV", PF_ADSR,   false, 5, {P_ENV_ATTACK, P_ENV_DECAY,
+                                  P_ENV_SUSTAIN, P_ENV_RELEASE, P_VOICES}},
     {"LFO", PF_LFO,    true,  4, {P_LFO_RATE, P_LFO_DEPTH,
                                   P_LFO_SHAPE, P_LFO_DEST}},
     {"FX",  PF_FX,     true,  5, {P_DELAY_SEND, P_REVERB_SEND,
@@ -341,12 +341,12 @@ void synthOnDraw(PondCanvas& canvas, const UiPalette& pal,
 
         case SYNTH_PAGE_ADSR:
             for (uint8_t i = 0; i < page.knobCount; ++i) {
-                drawKnobRow(canvas, pal, state, tel, trIdx, page.knobs[i], 53 + i * 16, 128, 22,
-                            tr.adsrOverride, focus == i, rowCols[i]);
+                drawKnobRow(canvas, pal, state, tel, trIdx, page.knobs[i], 51 + i * 14, 128, 34,
+                            tr.adsrOverride || page.knobs[i] == P_VOICES, focus == i, rowCols[i]);
             }
             ui::drawAdsrGraph(canvas, pal, 142, 51, 92, 65,
                               now[P_ENV_ATTACK], now[P_ENV_DECAY], now[P_ENV_SUSTAIN], now[P_ENV_RELEASE],
-                              tr.adsrOverride, tCol, (focus >= 0) ? focus : static_cast<int8_t>(-1));
+                              tr.adsrOverride, tCol, focus <= 3 ? focus : static_cast<int8_t>(-1)); // Its four points, not VOICE
             break;
 
         case SYNTH_PAGE_LFO:

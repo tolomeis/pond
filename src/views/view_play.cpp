@@ -125,7 +125,7 @@ void playOnDraw(PondCanvas& canvas, const UiPalette& pal,
 
     char buf[32];
     canvas.setTextColor(engineColor(pal, tr.engine));
-    canvas.drawString(ENGINE_SHORT_NAMES[tr.engine], 60, 22);
+    canvas.drawString(ENGINE_SHORT_NAMES[tr.engine], 55, 22);
 
     snprintf(buf, sizeof(buf), "O%d", state.octave);
     canvas.setTextColor(pal.muted);
@@ -175,7 +175,7 @@ void playOnDraw(PondCanvas& canvas, const UiPalette& pal,
         int px = 147 + col * 11 + (col >= 4 ? 3 : 0);
         int py = 37 + row * 14;
         bool hasHit = (state.activeTrack < NUM_MELODIC_TRACKS)
-            ? (previewPat.melodic[state.activeTrack][s].note > 0)
+            ? !previewPat.melodic[state.activeTrack][s].empty()
             : (previewPat.drumMask[s] != 0);
         bool isHead = (tel.playing && telemetryStep(tel) == s);
 

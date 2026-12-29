@@ -38,6 +38,7 @@ enum ParamId : uint8_t {
     P_OSC4,
     P_OSC5,
     P_OSC6,
+    P_VOICES, ///< 0 = POLY, 1 = MONO, see `TrackConfig::isMono()`
     TRACK_PARAM_COUNT,
 
     // Shared by all tracks (stored in `DawState::globals[]`)

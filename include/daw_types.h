@@ -27,7 +27,7 @@ namespace pond {
 // Display & sequencer dimensions
 static constexpr int SCREEN_W = 240;
 static constexpr int SCREEN_H = 135;
-static constexpr int NUM_TRACKS = 4;          // T1 LEAD, T2 BASS, T3 KEYS, T4 808
+static constexpr int NUM_TRACKS = 4;          // T1 to T3 play notes, T4 is the drums
 static constexpr int NUM_MELODIC_TRACKS = 3;  // Tracks 0..2 are pitched synths
 static constexpr uint8_t DRUM_TRACK = 3;      // Track 3 is the TR-808 drum kit (AMY synth 10)
 static constexpr int NUM_DRUM_LANES = 8;      // Track 3 has 8 simultaneous drum lanes
@@ -63,13 +63,8 @@ static const char* const DRUM_LANE_SHORT[NUM_DRUM_LANES] = {
     "BD", "SD", "CP", "CH", "OH", "LT", "CB", "MA"
 };
 
-static const char* const TRACK_SHORT_NAMES[NUM_TRACKS] = {
-    "LD", "BS", "KY", "DR"
-};
-
-static const char* const TRACK_FULL_NAMES[NUM_TRACKS] = {
-    "T1 LEAD", "T2 BASS", "T3 KEYS", "T4 808"
-};
+static const char* const TRACK_SHORT_NAMES[NUM_TRACKS] = {"T1", "T2", "T3", "DR"};
+static const char* const TRACK_FULL_NAMES[NUM_TRACKS] = {"TRACK 1", "TRACK 2", "TRACK 3", "DRUMS"};
 
 /** @brief Sub-pages inside `VIEW_SYNTH` (cycled with `v`). */
 enum SynthSubPage : uint8_t {
@@ -100,7 +95,7 @@ enum LedMode : uint8_t {
     LED_BEAT,   ///< Flashes on the beat
     LED_TRACK,  ///< Hits of the selected track
     LED_ALL,    ///< Color of the track that played last
-    LED_MIX,    ///< Red = drums, green = lead + keys, blue = bass
+    LED_MIX,    ///< Red = drums, green = T1 + T3, blue = T2
     LED_MODE_COUNT
 };
 
@@ -112,7 +107,7 @@ static constexpr int MIDI_PORT_COUNT = 2;
 enum MidiInMode : uint8_t {
     MIDI_IN_OFF = 0,   ///< Ignore incoming MIDI messages
     MIDI_IN_ACTIVE,    ///< Any incoming channel plays `state.activeTrack`
-    MIDI_IN_MULTI,     ///< Ch 1->T1 LEAD, Ch 2->T2 BASS, Ch 3->T3 KEYS, Ch 10->T4 808
+    MIDI_IN_MULTI,     ///< Ch 1->T1, Ch 2->T2, Ch 3->T3, Ch 10->T4 drums
     MIDI_IN_T1,        ///< Any incoming channel plays this track, whichever one is selected
     MIDI_IN_T2,
     MIDI_IN_T3,
@@ -174,7 +169,7 @@ struct MidiConfig {
     bool outCc              = false;         ///< Send knob turns and automation as CCs
     bool softThru           = false;         ///< Forward incoming MIDI IN messages straight to TX / SAM2695
 
-    // Per-track MIDI OUT routing (T1 LEAD, T2 BASS, T3 KEYS, T4 808)
+    // Per-track MIDI OUT routing 
     TrackOutRoute trackRoute[NUM_TRACKS] = {ROUTE_BOTH, ROUTE_BOTH, ROUTE_BOTH, ROUTE_BOTH};
     uint8_t trackOutCh[NUM_TRACKS]       = {0, 1, 2, 9};     ///< 0-based MIDI channels (Ch 1, 2, 3, 10)
     uint8_t trackPorts[NUM_TRACKS]       = {MIDI_PORT_BOTH, MIDI_PORT_BOTH, MIDI_PORT_BOTH, MIDI_PORT_BOTH}; ///< `MidiPort` mask
@@ -251,11 +246,49 @@ static constexpr uint8_t GATE_MAX = GATE_FULL_STEP + NUM_STEPS - 1;
 constexpr uint8_t gateToSteps(uint8_t gate) { return (gate <= GATE_FULL_STEP) ? 1 : static_cast<uint8_t>(gate - GATE_FULL_STEP + 1); }
 constexpr uint8_t stepsToGate(uint8_t steps) { return static_cast<uint8_t>(steps + GATE_FULL_STEP - 1); }
 
-/** @brief One 16th-note cell in a melodic track (T1..T3). */
+static constexpr int MAX_CHORD_NOTES = 4;
+static constexpr int VOICES_PER_TRACK = 4; ///< Notes a POLY track plays at once
+
+/** @brief One 16th-note cell in a melodic track (T1..T3): a rest, a note or a chord. */
 struct MelodicStep {
-    uint8_t note = 0;   // 0 = rest (silent), 1..127 = MIDI pitch (60 = Middle C4)
-    uint8_t gate = 2;   // Length, see `GATE_FULL_STEP`
-    uint8_t flags = 0;  // Combination of StepFlags (STEP_ACCENT | STEP_SLIDE)
+    uint8_t notes[MAX_CHORD_NOTES] = {0}; // MIDI pitches (60 = C4), lowest first. 0 = unused, all 0 = rest
+    uint8_t gate = 2;                     // Length, see `GATE_FULL_STEP`
+    uint8_t flags = STEP_NONE;            // Combination of StepFlags (STEP_ACCENT | STEP_SLIDE)
+
+    bool empty() const { return notes[0] == 0; }
+
+    int count() const {
+        int n = 0;
+        while (n < MAX_CHORD_NOTES && notes[n] != 0) ++n;
+        return n;
+    }
+
+    bool has(uint8_t note) const {
+        for (int i = 0; i < count(); ++i) if (notes[i] == note) return true;
+        return false;
+    }
+
+    /** @brief Makes this a single note. Length and flags stay. */
+    void setNote(uint8_t note) {
+        memset(notes, 0, sizeof(notes));
+        notes[0] = note;
+    }
+
+    /** @brief Adds a note to the chord, in order. False if it is full. */
+    bool addNote(uint8_t note) {
+        if (has(note)) return true;
+        int i = count();
+        if (i == MAX_CHORD_NOTES) return false;
+        for (; i > 0 && notes[i - 1] > note; --i) notes[i] = notes[i - 1];
+        notes[i] = note;
+        return true;
+    }
+
+    void removeNote(uint8_t note) {
+        int kept = 0;
+        for (int i = 0; i < MAX_CHORD_NOTES; ++i) if (notes[i] != note) notes[kept++] = notes[i];
+        while (kept < MAX_CHORD_NOTES) notes[kept++] = 0;
+    }
 };
 
 static constexpr int MAX_MOTION_LANES = 4;      // Recorded knob movements per pattern
@@ -313,6 +346,9 @@ struct TrackConfig {
     bool filterOverride = false;        // False = untouched factory patch filter; true = user filter active
     bool adsrOverride = false;          // False = untouched factory patch ADSR; true = user ADSR active
     float p[TRACK_PARAM_COUNT];
+
+    /** @brief MONO: one voice, so a new note cuts the old one and slides glide. Belongs to the track, not to the patch. */
+    bool isMono() const { return p[P_VOICES] > 0.5f; }
 
     TrackConfig() { resetParams(0xFF); }
     TrackConfig(EngineType e, uint8_t patch, float volume) : engine(e), patchIdx(patch) {
@@ -377,7 +413,7 @@ inline uint32_t envTimeNormToMs(float norm) {
 enum AudioCmdType : uint8_t {
     CMD_NOTE_ON = 0,
     CMD_NOTE_OFF,
-    CMD_PREVIEW_NOTE,
+    CMD_PREVIEW_STEP,
     CMD_ALL_NOTES_OFF,
     CMD_SET_TRACK_PATCH,
     CMD_SKIP_STEP_ONCE, // we need to skip the next step for live recording
@@ -405,7 +441,10 @@ struct AudioCmd {
     uint8_t note;       // MIDI note (0..127) or step gate
     uint8_t paramA;     // Primary index: track (0..3), step (0..15), or OutputMode
     uint16_t paramB;    // Packed 16-bit payload: (engine<<8)|patch, (step<<8)|note, bpm, swing
-    float value;        // Continuous float parameter: velocity or volume (0.0..1.0)
+    union {
+        float value;                    // Continuous float parameter: velocity or volume (0.0..1.0)
+        uint8_t chord[MAX_CHORD_NOTES]; // Only `CMD_PREVIEW_STEP`
+    };
 };
 
 /**
@@ -507,7 +546,7 @@ inline uint8_t transposeNote(uint8_t note, int semitones) {
 /** @brief Full UI, cursor, and editing state owned exclusively by Core 1. */
 struct DawState {
     ViewMode view = VIEW_PLAY;
-    uint8_t activeTrack = 0;            // 0:LEAD, 1:BASS, 2:KEYS, 3:808
+    uint8_t activeTrack = 0;            // 0..2: melodic, 3: drums
     int8_t octave = 4;                  // Keyboard base octave (1..6; 4 => C4 = MIDI 60)
     uint16_t bpm = 120;                 // Tempo in beats per minute (40..240)
     uint8_t swingPct = 50;              // Even/odd 16th-note swing ratio (50=straight..75=heavy)
@@ -542,7 +581,15 @@ struct DawState {
     uint8_t autoRow = 0;                // AUTO page cursor: 0 = pattern, 1.. = automation lane
     uint8_t autoStep = 0;
     uint8_t autoKnob = P_CUTOFF;        // Knob offered on an empty lane
-    uint8_t lastEntryNote = 60;         // Last note entered in SEQ (reused by Enter toggle)
+    MelodicStep lastEntry{{60}};            // Last note or chord written in SEQ: Enter writes it again
+    int8_t chordStep = -1;              // Step that keys pressed together with the first one are added to
+    uint32_t chordMs = 0;               // When its first key was pressed
+
+    /** @brief Where the last live note was recorded: notes played together must land on the same step. */
+    struct RecordedChord {
+        uint8_t track = 0xFF, pattern = 0, step = 0;
+        uint32_t ms = 0;
+    } recChord;
 
     TrackConfig tracks[NUM_TRACKS];
     float globals[GLOBAL_PARAM_COUNT];   // Shared FX settings, indexed by `ParamId - P_GLOBAL_FIRST`

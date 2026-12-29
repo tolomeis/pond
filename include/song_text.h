@@ -17,6 +17,7 @@ namespace pond {
 namespace songtext {
 
 static constexpr int FORMAT_VERSION = 3; ///< 1 and 2 were binary
+static constexpr size_t MAX_LINE = 400;  ///< Fits 16 chords of four notes
 
 /** @brief What a file contains, or what to save/load. */
 enum Part : uint8_t {
@@ -74,7 +75,7 @@ private:
     uint8_t _index = 0;      ///< Track or pattern of the current section
     bool _tooLong = false;
     size_t _len = 0;
-    char _line[256];
+    char _line[MAX_LINE];
 };
 
 /** @brief Puts parsed patterns, arrangement, tempo and title into `state`, ready to edit. */

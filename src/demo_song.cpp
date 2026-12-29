@@ -70,7 +70,7 @@ delay feedback: 45%
 reverb size: 60%
 
 [song]
-play: 1 x3 mute lead keys drums
+play: 1 x3 mute t1 t3 drums
 play: 1 x1
 play: 2 x1
 play: 1 x1
@@ -78,28 +78,28 @@ play: 1 x2 +3
 play: 1 x2
 play: 1 x2 +6 mute drums
 play: 1 x2 +4 mute drums
-play: 3 x1 mute lead keys
+play: 3 x1 mute t1 t3
 play: 2 x1
 play: 1 x2
 play: 1 x2 mute drums
-play: 2 x1 mute bass drums
+play: 2 x1 mute t2 drums
 end: stop
 
 [pattern 1]
-bass: C2   C2   E2   C2   | F2   E2   F#2  G2   | C2   C2   E2   C2   | .    G2   A2   B2
+t2: C2   C2   E2   C2   | F2   E2   F#2  G2   | C2   C2   E2   C2   | .    G2   A2   B2
 bd: x...|x...|x...|x...
 ch: ..x.|..x.|..x.|..x.
 ma: .x.x|.x.x|.x.x|.x.x
 
 [pattern 2]
-lead: .    .    C5/1 .    | .    .    .    .    | .    .    C5   .    | .    .    B4   .
-bass: C2   C2   E2   C2   | F2   E2   F#2  G2   | C2   C2   E2   C2   | .    G2   A2   B2
+t1: .    .    C5/1 .    | .    .    .    .    | .    .    C5   .    | .    .    B4   .
+t2: C2   C2   E2   C2   | F2   E2   F#2  G2   | C2   C2   E2   C2   | .    G2   A2   B2
 bd: x...|x...|x...|x...
 ch: ..x.|..x.|..x.|..x.
 ma: .x.x|.x.x|.x.x|.x.x
 
 [pattern 3]
-bass: C2   C2   E2   C2   | F2   E2   F#2  G2   | C2   C2   E2   C2   | .    G2   A2   B2
+t2: C2   C2   E2   C2   | F2   E2   F#2  G2   | C2   C2   E2   C2   | .    G2   A2   B2
 bd: x...|x...|x...|....
 ch: ....|....|...x|....
 lt: ....|....|....|xxxx

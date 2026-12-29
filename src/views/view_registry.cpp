@@ -59,9 +59,9 @@ static const ViewDef kViews[VIEW_COUNT] = {
         "SEQ",
         {
             "Arrows: Step, track. Top row: pattern",
-            "Z-M / Q-P: Write note   ENT/BS: On/Off",
+            "Z-M/Q-P: Note, chord   Sh: Add to step",
             "[ ]: Pitch  a: Accent  l: Slide",
-            "k / Sh+k: Length        Ct+down: AUTO"
+            "k: Length  ENT/BS: On/Off  Ct+dn: AUTO"
         },
         false,
         views::seqOnInput,

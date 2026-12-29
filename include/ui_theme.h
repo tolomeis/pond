@@ -37,11 +37,11 @@ struct UiPalette {
     uint16_t border   = 0; ///< 1 px hairline divider / quiet outline
     uint16_t text     = 0; ///< Primary high-contrast foreground text
     uint16_t muted    = 0; ///< Secondary labels & inactive icons
-    uint16_t cyan     = 0; ///< Primary accent & T1 LEAD
+    uint16_t cyan     = 0; ///< Primary accent & T1
     uint16_t coral    = 0; ///< Alert / REC / Mute / T4 808
-    uint16_t amber    = 0; ///< Highlight / BPM / Queue / T2 BASS
+    uint16_t amber    = 0; ///< Highlight / BPM / Queue / T2
     uint16_t mint     = 0; ///< Active / Play / Good / VU normal
-    uint16_t violet   = 0; ///< Secondary accent & T3 KEYS
+    uint16_t violet   = 0; ///< Secondary accent & T3
     uint16_t whiteKey = 0; ///< Piano white key fill
     uint16_t blackKey = 0; ///< Piano black key fill
     bool     isLight  = false; ///< True for light-background themes (used for subtle key/cursor contrast)
@@ -156,9 +156,9 @@ inline uint16_t engineColor(const UiPalette& pal, EngineType engine) {
 /** @brief Returns the accent color assigned to a track (T1..T4). */
 inline uint16_t trackColor(const UiPalette& pal, uint8_t track) {
     switch (track) {
-        case 0:  return pal.cyan;   // T1 LEAD
-        case 1:  return pal.amber;  // T2 BASS
-        case 2:  return pal.violet; // T3 KEYS
+        case 0:  return pal.cyan;   // T1
+        case 1:  return pal.amber;  // T2
+        case 2:  return pal.violet; // T3
         case 3:  return pal.coral;  // T4 808 DRUMS
         default: return pal.cyan;
     }

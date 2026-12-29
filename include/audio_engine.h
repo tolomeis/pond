@@ -35,9 +35,6 @@ namespace pond {
  */
 class AudioEngine {
 public:
-    /** @brief How many notes melodic `track` can play at once with `engine`. */
-    static uint8_t voiceCount(uint8_t track, EngineType engine);
-
     /**
      * @brief Copies initial DAW state, configures audio hardware, and starts the audio engine.
      * @param initialState Snapshot of tracks, pattern, BPM, swing, volume, and output mode.
@@ -61,8 +58,8 @@ public:
     /** @brief Releases a live MIDI note on `track` (0..3). */
     void noteOff(uint8_t track, uint8_t note, bool fromMidi = false);
 
-    /** @brief Auditions a melodic note on `track` with an automatic note-off after `durationMs`. */
-    void previewNote(uint8_t track, uint8_t note, float velocity = 0.75f, uint16_t durationMs = 180);
+    /** @brief Plays the note or chord of a step for a moment, to hear it while editing. */
+    void previewStep(uint8_t track, const MelodicStep& step);
 
     /** @brief Panic: silences every AMY synth channel (1, 2, 3, 10) immediately. */
     void allNotesOff();
@@ -107,6 +104,9 @@ public:
 
     /** @brief True once after `prepareFx()` found too little RAM. */
     bool takeFxLowRam() { return _fxLowRam.exchange(false, std::memory_order_relaxed); }
+
+    /** @brief True once after a sound was too big for the free RAM. AMY then leaves some of its voices silent. */
+    bool takeSoundLowRam() { return _soundLowRam.exchange(false, std::memory_order_relaxed); }
 
     /** @brief Sets the active 8-slot pattern bank (double-buffered between cores). */
     void setPatternBank(const PatternBank* pat);
@@ -228,7 +228,10 @@ private:
     /** @brief Maps `_masterVol` (0..1) through a perceptual curve into AMY's pre-clipper bus volume. */
     void applyMasterVolume();
 
-    /** @brief Voices of melodic `track` with its current engine (1 = mono: a new note cuts the old one). */
+    /** @brief Switches a track between MONO and POLY, keeping its sound. */
+    void setMono(uint8_t track, bool mono);
+
+    /** @brief Voices of melodic `track`: 1 = MONO, a new note cuts the old one. */
     uint8_t voicesForTrack(uint8_t track) const;
 
     /** @brief Maps Pond track index (0..3) to AMY synth/MIDI channel (1, 2, 3, 10). */
@@ -268,6 +271,7 @@ private:
     struct HeldNote {
         int8_t note = -1; ///< MIDI note, or -1 when the slot is free
         int32_t samplesLeft = 0;
+        bool fromLastStep = false; ///< Started by the last step that had notes: a slide starts from these
     };
 
     /** @brief Creates the drum track's eight sounds in AMY. */
@@ -291,8 +295,20 @@ private:
     /** @brief Releases every sequencer note of `track`. */
     void releaseSeqNotes(uint8_t track);
 
-    /** @brief Releases the notes that must end when `note` starts, and returns a free slot for it. */
+    /** @brief Returns a free slot for `note`. Releases the same note, or the one closest to its end if all are busy. */
     HeldNote& makeRoomForNote(uint8_t track, int8_t note);
+
+    /** @brief Plays the note or chord of a sequencer step. */
+    void playStep(uint8_t track, uint8_t step, const MelodicStep& notes);
+
+    /** @brief Sends one sequencer note-on to AMY and to MIDI OUT. */
+    void startSeqNote(uint8_t track, uint8_t note, bool accent);
+
+    /** @brief The MIDI OUT half of `sendNoteOff()`. */
+    void sendMidiNoteOff(uint8_t track, int8_t note, uint8_t midiFlag);
+
+    /** @brief Sets how long AMY takes to glide to the next note. 0 = no glide. */
+    void setPortamento(uint8_t track, uint16_t ms);
 
     /** @brief Sends note-off to AMY for whichever SEQ audition preview note is held on melodic `track`. */
     void releasePreviewNote(uint8_t track);
@@ -370,6 +386,7 @@ private:
     /** @brief `prepareFx()` on the audio thread. */
     void allocateFx(bool delay, bool reverb);
     std::atomic<bool> _fxLowRam{false};
+    std::atomic<bool> _soundLowRam{false};
     FxBus _fx;
     float _renderUsAvg = 0.0f;
 
@@ -381,13 +398,12 @@ private:
     uint8_t _currentStep = 0;              ///< Currently playing sequencer step (0..15).
     double _sampleAccum = 0.0;             ///< Fractional audio-frame accumulator for drift-free step timing.
     double _midiClockAccum = 0.0;          ///< Fractional audio-frame accumulator for drift-free 24 PPQN clock.
-    static constexpr uint8_t MAX_HELD_NOTES = 4;
+    static constexpr uint8_t MAX_HELD_NOTES = VOICES_PER_TRACK;
     HeldNote _heldNotes[NUM_MELODIC_TRACKS][MAX_HELD_NOTES];   ///< Sequencer notes sounding now. Long ones may overlap.
-    uint8_t _newestHeld[NUM_MELODIC_TRACKS] = {0, 0, 0};       ///< Slot of the note that started last: slides start from it.
     int8_t _monoLastNote[NUM_MELODIC_TRACKS]  = {-1, -1, -1};  ///< Last note-on pitch (protects 1-voice synths from stale note-offs).
-    int8_t _previewNote[NUM_MELODIC_TRACKS] = {-1, -1, -1};    ///< Currently sounding SEQ audition note per track (-1 = none).
-    int32_t _previewRemain[NUM_MELODIC_TRACKS] = {0, 0, 0};    ///< Samples left until `_previewNote[t]` auto-releases.
-    bool _seqSlideFromPrev[NUM_MELODIC_TRACKS] = {false, false, false}; ///< TB-303 slide: true if previous step had `STEP_SLIDE`.
+    uint8_t _previewNotes[NUM_MELODIC_TRACKS][MAX_CHORD_NOTES] = {}; ///< Notes heard while editing in SEQ (0 = none).
+    int32_t _previewRemain[NUM_MELODIC_TRACKS] = {0, 0, 0};    ///< Samples left until `_previewNotes[t]` are released.
+    bool _seqSlideFromPrev[NUM_MELODIC_TRACKS] = {false, false, false}; ///< The last step that had notes slides into the next one.
     uint16_t _trackPortamento[NUM_MELODIC_TRACKS] = {0, 0, 0}; ///< Cached AMY `portamento_ms` per melodic track.
 
     // 1-shot Live REC flam-suppression masks (set when a live hit rounds forward to the next step)

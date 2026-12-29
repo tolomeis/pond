@@ -195,12 +195,22 @@ void recordLiveNote(DawState& state, AudioEngine& audio, uint8_t track,
 
     Pattern& recPat = state.editBank.slots[recPatIdx];
     if (track < NUM_MELODIC_TRACKS) {
-        MelodicStep ms = {
-            midiNote,
-            2,
-            accent ? STEP_ACCENT : STEP_NONE
-        };
-        recPat.melodic[track][stp] = ms;
+        // Fingers never land together: notes this close to the first one belong to its chord
+        constexpr uint32_t CHORD_WINDOW_MS = 50;
+        const uint32_t now = platform::nowMs();
+        DawState::RecordedChord& chord = state.recChord;
+        const bool sameChord = chord.track == track && now - chord.ms < CHORD_WINDOW_MS;
+        if (sameChord && !state.tracks[track].isMono()) {
+            state.editBank.slots[chord.pattern].melodic[track][chord.step].addNote(midiNote);
+            state.patternDirty = true;
+            return;
+        }
+        chord = {track, recPatIdx, stp, now};
+
+        MelodicStep& step = recPat.melodic[track][stp];
+        step = MelodicStep{};
+        step.setNote(midiNote);
+        if (accent) step.flags = STEP_ACCENT;
         if (roundNext) audio.skipNextStepOnce(track, stp);
         state.patternDirty = true;
     } else {
@@ -435,8 +445,12 @@ void pushFullState(DawState& state, AudioEngine& audio) {
     }
     for (uint8_t t = 0; t < NUM_TRACKS; ++t) {
         const TrackConfig& tr = state.tracks[t];
-        if (t < NUM_MELODIC_TRACKS) audio.setTrackPatch(t, tr.engine, tr.patchIdx);
+        if (t < NUM_MELODIC_TRACKS) {
+            audio.setParam(t, P_VOICES, tr.p[P_VOICES]); // First: the patch is loaded once per voice
+            audio.setTrackPatch(t, tr.engine, tr.patchIdx);
+        }
         for (uint8_t id = 0; id < TRACK_PARAM_COUNT; ++id) {
+            if (id == P_VOICES) continue;
             const uint8_t flags = paramDef(id).flags;
             if ((flags & PF_FILTER) && !tr.filterOverride) continue; // Keep the factory patch sound
             if ((flags & PF_ADSR) && !tr.adsrOverride) continue;

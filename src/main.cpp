@@ -84,7 +84,7 @@ void setup() {
     // Pass `false` for `enableKeyboard` so InputManager installs our FIFO-draining ADV reader cleanly
     M5Cardputer.begin(cfg, false);
 
-    // Load default 4 tracks (Juno Lead, Juno Bass, DX7 Keys, 808 Drums) + demo groove
+    // Load the demo song
     pond::initDefaultDawState(gDaw);
     pond::settings::load(gDaw);
 

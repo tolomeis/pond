@@ -18,6 +18,7 @@ const char* const LFO_RATE_LABELS[LFO_RATE_COUNT] = {
 };
 const char* const LFO_SHAPE_LABELS[LFO_SHAPE_COUNT] = {"SIN", "TRI", "SAW", "SQR", "RND"};
 const char* const LFO_DEST_LABELS[LFO_DEST_COUNT] = {"CUT", "RES", "VOL", "DLY", "REV", "OSC1", "OSC2"};
+const char* const VOICES_LABELS[2] = {"POLY", "MONO"};
 const char* const DELAY_TIME_LABELS[DELAY_TIME_COUNT] = {"1/16", "1/8T", "1/8", "1/8D", "1/4"};
 
 // Order must match `ParamId`
@@ -42,6 +43,7 @@ const ParamDef TRACK_DEFS[] = {
     {"OSC4",  0.0f,  0.05f, 0, PF_OSC | PF_MELODIC | PF_MOD,      FMT_PERCENT,  nullptr},
     {"OSC5",  0.0f,  0.05f, 0, PF_OSC | PF_MELODIC | PF_MOD,      FMT_PERCENT,  nullptr},
     {"OSC6",  0.0f,  0.05f, 0, PF_OSC | PF_MELODIC | PF_MOD,      FMT_PERCENT,  nullptr},
+    {"VOICE", 0.0f,  1.0f,  2, PF_MELODIC,                        FMT_ENUM,     VOICES_LABELS},
 };
 static_assert(sizeof(TRACK_DEFS) / sizeof(TRACK_DEFS[0]) == TRACK_PARAM_COUNT, "one row per track ParamId");
 
