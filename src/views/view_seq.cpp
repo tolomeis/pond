@@ -1,219 +1,341 @@
 /**
  * @file view_seq.cpp
- * @brief `VIEW_SEQ`: 3-track x 16-step melodic sequencer editor with step-entry piano input.
+ * @brief `VIEW_SEQ`: the notes of the three melodic tracks, 16 steps each.
+ *
+ * The selected track is tall, and shows its notes by pitch with a line under each one for its length.
+ * Accents are white, and a slide has a white end on its line.
+ * The other tracks and the drums are thin strips. From top to bottom the cursor goes through the
+ * pattern picker, the three tracks, and then the AUTO page below.
  */
 
 #include "view_registry.h"
 #include "daw_actions.h"
 #include "patch_names.h"
+#include "pattern_picker.h"
 
+#include <algorithm>
 #include <stdio.h>
 
 namespace pond {
 namespace views {
 
+namespace {
+
+// ---------------------------------------------------------------------------------------------------
+// Layout, in pixels
+// ---------------------------------------------------------------------------------------------------
+constexpr int GRID_X = 28;
+constexpr int GRID_Y = 34;
+constexpr int STEP_W = 12;      // Distance between two steps
+constexpr int CELL_W = 11;      // Drawn part of a step
+constexpr int BEAT_GAP = 3;     // Extra space every four steps
+constexpr int TALL_ROW_H = 48;  // The selected track
+constexpr int THIN_ROW_H = 10;  // Every other row
+constexpr int ROW_GAP = 2;
+constexpr int NOTE_H = 9;       // The note's name
+constexpr int LENGTH_H = 3;     // Line under the name: how long the note lasts
+
+/** @brief The lengths that `k` goes through, as `MelodicStep::gate` values. */
+constexpr uint8_t LENGTHS[] = {
+    1, 2, 3, GATE_FULL_STEP,
+    stepsToGate(2), stepsToGate(3), stepsToGate(4), stepsToGate(6),
+    stepsToGate(8), stepsToGate(12), stepsToGate(16)
+};
+constexpr int LENGTH_COUNT = sizeof(LENGTHS) / sizeof(LENGTHS[0]);
+
+int stepX(int step) {
+    return GRID_X + step * STEP_W + (step / 4) * BEAT_GAP;
+}
+
+void formatLength(uint8_t gate, char* out, size_t size) {
+    if (gate <= GATE_FULL_STEP) snprintf(out, size, "%u%%", gate * 25U);
+    else snprintf(out, size, "%u STEPS", gateToSteps(gate));
+}
+
+/** @brief The next longer (`dir` = +1) or shorter (-1) length, starting over at the ends. */
+uint8_t changeLength(uint8_t gate, int dir) {
+    // Songs written by hand may use a length that is not in the list: go to its neighbour
+    int i = 0;
+    if (dir > 0) {
+        while (i < LENGTH_COUNT && LENGTHS[i] <= gate) ++i;
+        return LENGTHS[i % LENGTH_COUNT];
+    }
+    i = LENGTH_COUNT - 1;
+    while (i >= 0 && LENGTHS[i] >= gate) --i;
+    return LENGTHS[(i + LENGTH_COUNT) % LENGTH_COUNT];
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Editing
+// ---------------------------------------------------------------------------------------------------
+
+void clearStep(MelodicStep& step) {
+    step = MelodicStep{};
+}
+
+/** @brief Call after any change to the pattern: stay on it, redraw it, and send it to the audio engine. */
+void markEdited(DawState& state) {
+    stopFollowing(state);
+    state.patternDirty = true;
+}
+
+/** @brief Up/down between the picker, the tracks and the page below. Returns true if the cursor moved. */
+bool moveBetweenRows(DawState& state, const InputFrame& in) {
+    if (!in.navUp && !in.navDown) return false;
+    state.dirty = true;
+    if (state.pickerFocused) {
+        if (in.navDown) state.pickerFocused = false;
+        return true;
+    }
+    if (in.navUp && state.seqTrack == 0) {
+        state.pickerFocused = true;
+        return true;
+    }
+    if (in.navDown && state.seqTrack == NUM_MELODIC_TRACKS - 1) {
+        changePage(state, +1);
+        return true;
+    }
+    state.seqTrack = static_cast<uint8_t>(state.seqTrack + (in.navDown ? 1 : -1));
+    state.activeTrack = state.seqTrack;
+    return true;
+}
+
+/** @brief `[` and `]` move the note by a semitone, or by an octave with Shift. */
+void transposeStep(DawState& state, AudioEngine& audio, MelodicStep& step, int semitones) {
+    step.note = static_cast<uint8_t>(std::clamp(step.note + semitones, 12, 108));
+    state.lastEntryNote = step.note;
+    audio.previewNote(state.seqTrack, step.note, 0.70f);
+    markEdited(state);
+}
+
+/** @brief Accent, slide and length. They only make sense on a step with a note. */
+void editNoteDetails(DawState& state, AudioEngine& audio, const InputFrame& in, MelodicStep& step) {
+    const int interval = in.shift ? 12 : 1;
+    if (in.keyPressed('[')) transposeStep(state, audio, step, -interval);
+    if (in.keyPressed(']')) transposeStep(state, audio, step, +interval);
+    if (in.keyPressed('a')) {
+        step.flags ^= STEP_ACCENT;
+        markEdited(state);
+        actions::showToast(state, (step.flags & STEP_ACCENT) ? "ACCENT ON" : "ACCENT OFF", 600);
+    }
+    if (in.keyPressed('l')) {
+        step.flags ^= STEP_SLIDE;
+        markEdited(state);
+        actions::showToast(state, (step.flags & STEP_SLIDE) ? "SLIDE ON" : "SLIDE OFF", 600);
+    }
+    if (in.keyPressed('k')) {
+        step.gate = changeLength(step.gate, in.shift ? -1 : +1);
+        markEdited(state);
+        char length[12], msg[24];
+        formatLength(step.gate, length, sizeof(length));
+        snprintf(msg, sizeof(msg), "LENGTH %s", length);
+        actions::showToast(state, msg, 600);
+    }
+}
+
+/** @brief A piano key writes its note, plays it, and moves on to the next step. */
+void enterNoteFromKeyboard(DawState& state, AudioEngine& audio, const InputFrame& in, MelodicStep& step) {
+    for (int c = 0; c < 128; ++c) {
+        if (!in.keyPressed(static_cast<char>(c))) continue;
+        const int midi = actions::mapMelodicKeyToMidi(static_cast<char>(c), state.octave);
+        if (midi <= 0) continue;
+        step.note = static_cast<uint8_t>(midi);
+        state.lastEntryNote = step.note;
+        state.lastNote = static_cast<int8_t>(midi);
+        audio.previewNote(state.seqTrack, step.note, 0.75f);
+        markEdited(state);
+        state.seqStep = static_cast<uint8_t>((state.seqStep + 1) % NUM_STEPS);
+        return;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Drawing
+// ---------------------------------------------------------------------------------------------------
+
+/** @brief Where the note on `step` stops being heard, as an x position. */
+int noteEndX(const MelodicStep* steps, int step, bool mono) {
+    const uint8_t gate = steps[step].gate;
+    if (gate <= GATE_FULL_STEP) return stepX(step) + std::max(1, CELL_W * gate / GATE_FULL_STEP);
+    int last = std::min(step + gateToSteps(gate) - 1, NUM_STEPS - 1); // It may ring into the next bar
+    if (mono) { // With one voice, the next note cuts it
+        for (int s = step + 1; s <= last; ++s) if (steps[s].note > 0) last = s - 1;
+    }
+    return stepX(last) + CELL_W;
+}
+
+/** @brief Maps the pitches of a track to the height of its row, highest note on top. */
+struct PitchToY {
+    int low = 127, high = 0;
+    int top = 0, travel = 0; // Room for a note's top edge to move in
+
+    PitchToY(const MelodicStep* steps, int rowY) : top(rowY + 1), travel(TALL_ROW_H - NOTE_H - LENGTH_H - 3) {
+        for (int s = 0; s < NUM_STEPS; ++s) {
+            if (steps[s].note == 0) continue;
+            low = std::min<int>(low, steps[s].note);
+            high = std::max<int>(high, steps[s].note);
+        }
+        // Up to an octave, a semitone is always as tall. This keeps small melodies from looking like big jumps
+        const int missing = 12 - (high - low);
+        if (missing > 0) {
+            low -= missing / 2;
+            high += missing - missing / 2;
+        }
+    }
+    int operator()(int note) const { return top + (high - note) * travel / (high - low); }
+};
+
+/** @brief Color bar and short name at the left of a row. */
+void drawRowLabel(PondCanvas& canvas, const UiPalette& pal, const char* name, int y, int h,
+                  uint16_t color, bool selected) {
+    canvas.fillRect(4, y + 1, 2, h - 2, color);
+    canvas.setTextColor(selected ? pal.text : pal.muted);
+    canvas.drawString(name, 9, y + (h - 8) / 2 + 1);
+}
+
+/** @brief The selected track: every note at its pitch, with its name and length. */
+void drawTallTrack(PondCanvas& canvas, const UiPalette& pal, const DawState& state, int track, int y, int playStep) {
+    const MelodicStep* steps = state.activePattern().melodic[track];
+    const uint16_t color = state.tracks[track].muted ? pal.border : trackColor(pal, track);
+    const bool mono = AudioEngine::voiceCount(static_cast<uint8_t>(track), state.tracks[track].engine) == 1;
+    const PitchToY pitchToY(steps, y);
+
+    // Background: the first step of each beat, the cursor and the playhead
+    for (int s = 0; s < NUM_STEPS; ++s) {
+        const int x = stepX(s);
+        const bool cursor = !state.pickerFocused && s == state.seqStep;
+        if (s % 4 == 0 || cursor) canvas.fillRect(x, y, CELL_W, TALL_ROW_H, pal.card);
+        if (steps[s].note == 0) canvas.fillRect(x + 4, y + TALL_ROW_H / 2, 3, 1, pal.muted);
+        if (cursor) canvas.drawRect(x - 1, y - 1, CELL_W + 2, TALL_ROW_H + 2, pal.text);
+        if (s == playStep) canvas.fillRect(x, y + TALL_ROW_H - 2, CELL_W, 2, pal.mint);
+    }
+
+    // Lengths go first, so that a long note never hides the name of another one
+    for (int s = 0; s < NUM_STEPS; ++s) {
+        if (steps[s].note == 0) continue;
+        const int lineY = pitchToY(steps[s].note) + NOTE_H;
+        const int endX = noteEndX(steps, s, mono);
+        canvas.fillRect(stepX(s), lineY, endX - stepX(s), LENGTH_H, color);
+        if (steps[s].flags & STEP_SLIDE) canvas.fillRect(std::max(stepX(s), endX - 4), lineY, 4, LENGTH_H, pal.text);
+    }
+
+    for (int s = 0; s < NUM_STEPS; ++s) {
+        if (steps[s].note == 0) continue;
+        const int x = stepX(s), noteY = pitchToY(steps[s].note);
+        const bool accent = (steps[s].flags & STEP_ACCENT) != 0;
+        const bool shaded = (s % 4 == 0) || (!state.pickerFocused && s == state.seqStep);
+        char name[4];
+        formatMidiShort(steps[s].note, name, sizeof(name));
+        canvas.fillRect(x, noteY, CELL_W, NOTE_H, shaded ? pal.card : pal.bg); // Hides lines that pass behind
+        canvas.setTextColor(accent ? pal.text : color);
+        canvas.drawString(name, x, noteY);
+    }
+}
+
+/** @brief A track that is not selected: only where its notes are and how long they last. */
+void drawThinTrack(PondCanvas& canvas, const UiPalette& pal, const DawState& state, int track, int y, int playStep) {
+    const MelodicStep* steps = state.activePattern().melodic[track];
+    const uint16_t color = state.tracks[track].muted ? pal.border : trackColor(pal, track);
+    const bool mono = AudioEngine::voiceCount(static_cast<uint8_t>(track), state.tracks[track].engine) == 1;
+    for (int s = 0; s < NUM_STEPS; ++s) {
+        canvas.fillRect(stepX(s) + 4, y + 4, 3, 1, (s % 4 == 0) ? pal.muted : pal.border);
+        if (s == playStep) canvas.fillRect(stepX(s), y + THIN_ROW_H - 1, CELL_W, 1, pal.mint);
+    }
+    for (int s = 0; s < NUM_STEPS; ++s) {
+        if (steps[s].note > 0) canvas.fillRect(stepX(s), y + 2, noteEndX(steps, s, mono) - stepX(s), 5, color);
+    }
+}
+
+void drawDrums(PondCanvas& canvas, const UiPalette& pal, const DawState& state, int y, int playStep) {
+    const uint16_t color = state.tracks[DRUM_TRACK].muted ? pal.border : trackColor(pal, DRUM_TRACK);
+    for (int s = 0; s < NUM_STEPS; ++s) {
+        const int x = stepX(s);
+        if (state.activePattern().drumMask[s] != 0) canvas.fillRect(x, y + 2, CELL_W, 5, color);
+        else canvas.fillRect(x + 4, y + 4, 3, 1, (s % 4 == 0) ? pal.muted : pal.border);
+        if (s == playStep) canvas.fillRect(x, y + THIN_ROW_H - 1, CELL_W, 1, pal.mint);
+    }
+}
+
+/** @brief Top right: everything about the step under the cursor. */
+void drawStepInfo(PondCanvas& canvas, const UiPalette& pal, const DawState& state) {
+    const MelodicStep& step = state.activePattern().melodic[state.seqTrack][state.seqStep];
+    char info[40];
+    if (step.note == 0) {
+        snprintf(info, sizeof(info), "S%u  --", state.seqStep + 1U);
+    } else {
+        char name[8], length[12];
+        formatMidiNote(step.note, name, sizeof(name));
+        formatLength(step.gate, length, sizeof(length));
+        snprintf(info, sizeof(info), "S%u %s %s%s%s", state.seqStep + 1U, name, length,
+                 (step.flags & STEP_ACCENT) ? " ACC" : "", (step.flags & STEP_SLIDE) ? " SLD" : "");
+    }
+    canvas.setTextDatum(top_right);
+    canvas.setTextColor(trackColor(pal, state.seqTrack));
+    canvas.drawString(info, SCREEN_W - 6, 20);
+    canvas.setTextDatum(top_left);
+}
+
+} // namespace
+
 void seqOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
-    // Cursor navigation (unified one-handed `, / ; .` + Fn+Arrows)
-    if (in.navLeft) {
-        state.seqStep = (state.seqStep + NUM_STEPS - 1) % NUM_STEPS;
-        state.dirty = true;
+    if (moveBetweenRows(state, in)) return;
+    if (state.pickerFocused) {
+        pickPattern(state, in);
+        return;
     }
-    if (in.navRight) {
-        state.seqStep = (state.seqStep + 1) % NUM_STEPS;
-        state.dirty = true;
-    }
-    if (in.navUp) {
-        state.seqTrack = (state.seqTrack + NUM_MELODIC_TRACKS - 1) % NUM_MELODIC_TRACKS;
-        state.activeTrack = state.seqTrack;
-        state.dirty = true;
-    }
-    if (in.navDown) {
-        state.seqTrack = (state.seqTrack + 1) % NUM_MELODIC_TRACKS;
-        state.activeTrack = state.seqTrack;
-        state.dirty = true;
+    if (in.navLeft || in.navRight) {
+        stopFollowing(state);
+        state.seqStep = static_cast<uint8_t>((state.seqStep + (in.navRight ? 1 : NUM_STEPS - 1)) % NUM_STEPS);
     }
 
-    MelodicStep& cur = state.activePattern().melodic[state.seqTrack][state.seqStep];
+    MelodicStep* steps = state.activePattern().melodic[state.seqTrack];
+    MelodicStep& step = steps[state.seqStep];
 
-    // Enter toggles step on/off (re-inserts `lastEntryNote` when toggling back on)
-    if (in.enter) {
-        if (cur.note > 0) {
-            cur.note = 0;
-            cur.flags = STEP_NONE;
+    if (in.enter) { // Off, or on again with the last note written
+        if (step.note > 0) {
+            clearStep(step);
         } else {
-            cur.note = state.lastEntryNote;
-            audio.previewNote(state.seqTrack, cur.note, 0.75f);
+            step.note = state.lastEntryNote;
+            audio.previewNote(state.seqTrack, step.note, 0.75f);
         }
-        state.patternDirty = true;
-        state.dirty = true;
+        markEdited(state);
     }
-
-    // Backspace clears the single cell under the cursor to a rest
     if (in.backspace) {
-        cur.note = 0;
-        cur.flags = STEP_NONE;
-        state.patternDirty = true;
-        state.dirty = true;
+        clearStep(step);
+        markEdited(state);
     }
-
-    // Fn+Backspace (Del) wipes all 16 steps of the selected melodic track
-    if (in.del) {
-        for (int i = 0; i < NUM_STEPS; ++i) {
-            state.activePattern().melodic[state.seqTrack][i] = {0, 2, STEP_NONE};
-        }
-        state.patternDirty = true;
+    if (in.del) { // Fn+Backspace: the whole track
+        for (int s = 0; s < NUM_STEPS; ++s) clearStep(steps[s]);
+        markEdited(state);
         char msg[24];
-        snprintf(msg, sizeof(msg), "CLEARED T%u", state.seqTrack + 1);
+        snprintf(msg, sizeof(msg), "CLEARED T%u", state.seqTrack + 1U);
         actions::showToast(state, msg);
     }
 
-    if (in.noMod) {
-        // [ / ] transpose note under cursor (-/+ 1 semitone; Shift for +/- 1 octave)
-        if (in.keyPressed('[') && cur.note > 1) {
-            int stepAmt = in.shift ? 12 : 1;
-            int nn = static_cast<int>(cur.note) - stepAmt;
-            cur.note = static_cast<uint8_t>(nn < 12 ? 12 : nn);
-            state.lastEntryNote = cur.note;
-            state.patternDirty = true;
-            audio.previewNote(state.seqTrack, cur.note, 0.70f);
-            state.dirty = true;
-        }
-        if (in.keyPressed(']') && cur.note > 0) {
-            int stepAmt = in.shift ? 12 : 1;
-            int nn = static_cast<int>(cur.note) + stepAmt;
-            cur.note = static_cast<uint8_t>(nn > 108 ? 108 : nn);
-            state.lastEntryNote = cur.note;
-            state.patternDirty = true;
-            audio.previewNote(state.seqTrack, cur.note, 0.70f);
-            state.dirty = true;
-        }
-
-        // Step modifiers: a=Accent, l=Slide, k=Gate (25/50/75/100%)
-        if (in.keyPressed('a') && cur.note > 0) {
-            cur.flags ^= STEP_ACCENT;
-            state.patternDirty = true;
-            actions::showToast(state, (cur.flags & STEP_ACCENT) ? "ACCENT ON" : "ACCENT OFF", 600);
-        }
-        if (in.keyPressed('l') && cur.note > 0) {
-            cur.flags ^= STEP_SLIDE;
-            state.patternDirty = true;
-            actions::showToast(state, (cur.flags & STEP_SLIDE) ? "SLIDE ON" : "SLIDE OFF", 600);
-        }
-        if (in.keyPressed('k') && cur.note > 0) {
-            cur.gate = (cur.gate % 4) + 1;
-            state.patternDirty = true;
-            char msg[20];
-            snprintf(msg, sizeof(msg), "GATE %u%%", cur.gate * 25U);
-            actions::showToast(state, msg, 600);
-        }
-
-        // Step-entry via piano keyboard -> writes note, auditions it, and auto-advances cursor
-        for (int c = 0; c < 128; ++c) {
-            if (!in.keyPressed(static_cast<char>(c))) continue;
-            int midi = actions::mapMelodicKeyToMidi(static_cast<char>(c), state.octave);
-            if (midi > 0) {
-                cur.note = static_cast<uint8_t>(midi);
-                state.lastEntryNote = cur.note;
-                state.lastNote = static_cast<int8_t>(midi);
-                state.patternDirty = true;
-                audio.previewNote(state.seqTrack, cur.note, 0.75f);
-                state.seqStep = (state.seqStep + 1) % NUM_STEPS;
-                state.dirty = true;
-                break;
-            }
-        }
-    }
+    if (!in.noMod) return;
+    if (step.note > 0) editNoteDetails(state, audio, in, step);
+    enterNoteFromKeyboard(state, audio, in, step);
 }
 
 void seqOnDraw(PondCanvas& canvas, const UiPalette& pal,
                const DawState& state, const AudioTelemetry& tel) {
-    // Clean top step inspector (no redundant key-hint clutter)
-    const MelodicStep& cur = state.activePattern().melodic[state.seqTrack][state.seqStep];
-    char nStr[8], info[48];
-    formatMidiNote(cur.note, nStr, sizeof(nStr));
-    snprintf(info, sizeof(info), "P%u  T%u  S%02u  %-3s  G:%u%%  %s%s",
-             state.currentEditPattern + 1U,
-             state.seqTrack + 1,
-             state.seqStep + 1,
-             nStr,
-             cur.gate * 25U,
-             (cur.flags & STEP_ACCENT) ? "ACC " : "",
-             (cur.flags & STEP_SLIDE)  ? "SLD"  : "");
-
-    canvas.setTextColor(trackColor(pal, state.seqTrack));
-    canvas.drawString(info, 4, 20);
+    drawPatternPicker(canvas, pal, state, state.pickerFocused);
+    if (!state.pickerFocused) drawStepInfo(canvas, pal, state);
     canvas.drawFastHLine(4, 30, SCREEN_W - 8, pal.border);
 
-    // 3 Melodic Tracks x 16 Steps (minimalist: no wire-mesh borders on empty cells)
-    int gridX = 28;
-    int gridY = 34;
-    int cellW = 12;
-    int cellH = 22;
-
+    const int playStep = playingStep(state, tel);
+    int y = GRID_Y;
     for (int t = 0; t < NUM_MELODIC_TRACKS; ++t) {
-        int ry = gridY + t * (cellH + 3);
-        uint16_t tCol = trackColor(pal, t);
-        bool muted = state.tracks[t].muted;
-        bool selRow = (t == state.seqTrack);
-
-        canvas.fillRect(4, ry + 3, 2, cellH - 6, muted ? pal.border : tCol);
-        canvas.setTextColor(muted ? pal.border : (selRow ? pal.text : pal.muted));
-        canvas.drawString(TRACK_SHORT_NAMES[t], 9, ry + 7);
-
-        for (int s = 0; s < NUM_STEPS; ++s) {
-            int px = gridX + s * cellW + (s / 4) * 3;
-            const MelodicStep& ms = state.activePattern().melodic[t][s];
-            bool on = ms.note > 0;
-            bool isCursor = (t == state.seqTrack && s == state.seqStep);
-            bool isHead = (tel.playing && telemetryStep(tel) == s);
-
-            if (on) {
-                canvas.fillRect(px, ry, cellW - 1, cellH, muted ? pal.border : tCol);
-                if (ms.flags & STEP_ACCENT) {
-                    canvas.fillRect(px + 2, ry + 2, 3, 2, pal.text);
-                }
-                if (ms.flags & STEP_SLIDE) {
-                    canvas.drawFastHLine(px + 2, ry + cellH - 3, cellW - 5, pal.text);
-                }
-                char sn[4];
-                formatMidiShort(ms.note, sn, sizeof(sn));
-                canvas.setTextColor(pal.bg);
-                canvas.drawString(sn, px + 1, ry + 7);
-            } else {
-                // Clean recessed tick instead of loud empty box
-                canvas.fillRect(px, ry, cellW - 1, cellH, (s % 4 == 0) ? pal.card : pal.bg);
-                canvas.drawFastHLine(px + 3, ry + cellH / 2, 5,
-                                     (s % 4 == 0) ? pal.muted : pal.border);
-            }
-
-            if (isCursor) {
-                canvas.drawRect(px, ry, cellW - 1, cellH, pal.text);
-                canvas.drawFastHLine(px + 1, ry + 1, cellW - 3, pal.amber);
-            } else if (isHead) {
-                canvas.drawFastHLine(px, ry, cellW - 1, pal.mint);
-                canvas.drawFastHLine(px, ry + cellH - 1, cellW - 1, pal.mint);
-            }
-        }
+        const bool selected = (t == state.seqTrack);
+        const int h = selected ? TALL_ROW_H : THIN_ROW_H;
+        const uint16_t color = state.tracks[t].muted ? pal.border : trackColor(pal, t);
+        drawRowLabel(canvas, pal, TRACK_SHORT_NAMES[t], y, h, color, selected);
+        if (selected) drawTallTrack(canvas, pal, state, t, y, playStep);
+        else drawThinTrack(canvas, pal, state, t, y, playStep);
+        y += h + ROW_GAP;
     }
-
-    // Minimal 808 Drum reference strip at bottom of SEQ view
-    int dy = 110;
-    canvas.fillRect(4, dy, 2, 8, pal.coral);
-    canvas.setTextColor(pal.muted);
-    canvas.drawString("DR", 9, dy);
-    for (int s = 0; s < NUM_STEPS; ++s) {
-        int px = gridX + s * cellW + (s / 4) * 3;
-        bool hit = state.activePattern().drumMask[s] != 0;
-        bool isHead = (tel.playing && telemetryStep(tel) == s);
-        if (hit) {
-            canvas.fillRect(px, dy + 1, cellW - 1, 6, pal.coral);
-        } else {
-            canvas.fillRect(px + 4, dy + 3, 3, 2, (s % 4 == 0) ? pal.muted : pal.border);
-        }
-        if (isHead) {
-            canvas.drawFastHLine(px, dy, cellW - 1, pal.text);
-        }
-    }
+    drawRowLabel(canvas, pal, "DR", y, THIN_ROW_H, trackColor(pal, DRUM_TRACK), false);
+    drawDrums(canvas, pal, state, y, playStep);
 }
 
 } // namespace views

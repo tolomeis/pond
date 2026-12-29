@@ -219,7 +219,8 @@ void pictures() {
     shot("synth_fx");
 
     // Draw a filter sweep the way a user would
-    gState.activeTrack = 1;
+    view(VIEW_SEQ);
+    gState.seqTrack = 1;
     gRaw.ctrl = gRaw.down = true;
     press();
     down();

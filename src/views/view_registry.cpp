@@ -21,14 +21,15 @@ static const ViewPage kBankPages[] = {
     }
 };
 
-static const ViewPage kSynthPages[] = {
+// Automation belongs to the pattern, like its notes and drum hits
+static const ViewPage kPatternPages[] = {
     {
         "AUTO",
         {
             ";/. Lane      ,// Step or pattern",
             "0-9: Draw     [ ]: Change  (Sh: fine)",
             "ENT: Add lane, step on/off  BS: Clear",
-            "DEL: Remove lane      Ct+up: SYNTH"
+            "DEL: Remove lane      Ct+up: Back"
         },
         views::automationOnInput,
         views::automationOnDraw
@@ -57,32 +58,32 @@ static const ViewDef kViews[VIEW_COUNT] = {
         "SQ",
         "SEQ",
         {
-            ", / ; .   : Move Step / Track cursor",
-            "Z-M / Q-P : Write note + next step",
-            "ENT / BS  : Toggle / Clear step",
-            "[/] a l k : Pitch / Acc / Sld / Gate"
+            "Arrows: Step, track. Top row: pattern",
+            "Z-M / Q-P: Write note   ENT/BS: On/Off",
+            "[ ]: Pitch  a: Accent  l: Slide",
+            "k / Sh+k: Length        Ct+down: AUTO"
         },
         false,
         views::seqOnInput,
         views::seqOnDraw,
-        nullptr,
-        0
+        kPatternPages,
+        1
     },
     {
         VIEW_DRUM,
         "DR",
         "DRUM",
         {
-            ", / ; .   : Move Step / Drum lane",
+            "Arrows: Step, drum. Top row: pattern",
             "ENT / Z   : Toggle drum hit",
             "a / 1-8   : Accent / Audition lane",
-            "BS / DEL  : Clear cell / Clear lane"
+            "BS / DEL: Clear hit / row Ct+down:AUTO"
         },
         false,
         views::drumOnInput,
         views::drumOnDraw,
-        nullptr,
-        0
+        kPatternPages,
+        1
     },
     {
         VIEW_BANK,
@@ -108,13 +109,13 @@ static const ViewDef kViews[VIEW_COUNT] = {
             ";/. Pick row   ,// Change (hold)",
             "Z-M / Q-P : Play notes   [/]: Octave",
             "ENT:Page  ' :Engine  BS:Reset page",
-            "REC+PLAY: records knobs  Ct+down: AUTO"
+            "REC+PLAY: records knob movements"
         },
         false,
         views::synthOnInput,
         views::synthOnDraw,
-        kSynthPages,
-        1
+        nullptr,
+        0
     },
     {
         VIEW_MIX,
@@ -162,9 +163,14 @@ const char* pageName(const DawState& state) {
 }
 
 bool changePage(DawState& state, int delta) {
-    const int to = state.viewPage[state.view] + delta;
-    if (to < 0 || to > getViewDef(state.view).belowCount) return false;
-    state.viewPage[state.view] = static_cast<uint8_t>(to);
+    const ViewDef& def = getViewDef(state.view);
+    const int to = state.viewPage[def.id] + delta;
+    if (to < 0 || to > def.belowCount) return false;
+    state.viewPage[def.id] = static_cast<uint8_t>(to);
+    if (to > 0 && (state.view == VIEW_SEQ || state.view == VIEW_DRUM)) { // AUTO adds lanes for the active track
+        state.activeTrack = (state.view == VIEW_DRUM) ? DRUM_TRACK : state.seqTrack;
+        state.autoRow = 0;
+    }
     state.dirty = true;
     return true;
 }

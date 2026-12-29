@@ -527,7 +527,7 @@ void commitPatternIfDirty(DawState& state, AudioEngine& audio) {
 void selectEditPattern(DawState& state, uint8_t idx) {
     if (idx >= NUM_PATTERNS) return;
     state.currentEditPattern = idx;
-    state.autoLive = false;
+    state.followPlaying = false;
     char msg[24];
     snprintf(msg, sizeof(msg), "EDIT: P%u", idx + 1U);
     showToast(state, msg, 750);
@@ -701,6 +701,10 @@ void syncPlayingPattern(DawState& state, const AudioEngine& audio) {
     if (live >= NUM_PATTERNS) live = 0;
     if (live != state.currentPlayPattern) {
         state.currentPlayPattern = live;
+        state.dirty = true;
+    }
+    if (state.followPlaying && audio.telemetry().playing && state.currentEditPattern != live) {
+        state.currentEditPattern = live;
         state.dirty = true;
     }
 

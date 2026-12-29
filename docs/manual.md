@@ -84,19 +84,23 @@ On the drum track, `Z X C V B N M A` play bass drum, snare, clap, closed hat, op
 
 <img src="images/seq.png" width="480" alt="SEQ view" />
 
-Each row is a track, each column a step. The strip at the bottom shows where the drums are.
+Each column is a step. The selected track is tall: its notes are placed by pitch, and the line under each one is how long it lasts. White notes have an accent, a white end on the line is a slide, and small letters are sharps (`c4` is C#4). The other tracks and the drums are thin strips.
+
+The top line chooses the pattern, in SEQ, DRUM and `AUTO`. Go up to it, then use left/right or `1` to `8`. `LIVE` follows the pattern that is playing. As soon as you move to a step or change something, the page stays on that pattern. Choose `LIVE` again to follow.
 
 | Key | What it does |
 | --- | --- |
-| Arrows | Move |
+| Arrows | Move between steps and tracks. Down from the last track opens `AUTO` |
 | Piano keys | Write a note and go to the next step |
 | `Enter` | Turn the step on or off |
 | `[` / `]` | Move the note by a semitone, or by an octave with `Shift` |
 | `a` | Accent |
 | `l` | Slide into the next note |
-| `k` | Length: 25, 50, 75 or 100% of the step |
+| `k` / `Shift`+`k` | Longer / shorter: 25, 50, 75 or 100% of the step, then 2 to 16 steps |
 | `Backspace` | Clear the step |
 | `Fn`+`Backspace` | Clear the whole track in this pattern |
+
+A note of 100% ends exactly when the next one starts. Longer notes can overlap others, if the track has enough voices. With one voice, a new note always cuts the old one.
 
 ## DRUM: write beats
 
@@ -104,7 +108,7 @@ Each row is a track, each column a step. The strip at the bottom shows where the
 
 | Key | What it does |
 | --- | --- |
-| Arrows | Move |
+| Arrows | Move. Up from the first drum chooses the pattern, down from the last one opens `AUTO` |
 | `Enter` or `z` | Turn the hit on or off |
 | `a` | Accent |
 | `1` to `8` | Jump to a drum and hear it |
@@ -243,7 +247,7 @@ Each pattern can move up to four knobs by itself. In SYNTH you see them move: th
 
 **To record:** arm recording in PLAY with `Enter`, press `Space`, then go to SYNTH and turn a knob.
 
-**To draw:** open the `AUTO` page, below SYNTH. Press `Ctrl`+down, or keep pressing down after the last knob.
+**To draw:** open the `AUTO` page, below SEQ and DRUM. Press `Ctrl`+down, or keep pressing down after the last row.
 
 <img src="images/automation.png" width="480" alt="AUTO page" />
 
@@ -251,7 +255,7 @@ The four knobs are on the left. The bars are the 16 steps of the chosen one. A s
 
 | Key | What it does |
 | --- | --- |
-| Up / down | Choose the pattern or a knob. Up from the pattern goes back to SYNTH |
+| Up / down | Choose the pattern or a knob. Up from the pattern goes back to SEQ or DRUM |
 | Left / right | Move between steps, or change the pattern |
 | `0` to `9` | Set the step, from empty to full, and go to the next one. Type `1 2 3 4 5` for a ramp |
 | `[` / `]` | Move the step by 5%, or by 1% with `Shift` |
@@ -259,7 +263,7 @@ The four knobs are on the left. The bars are the 16 steps of the chosen one. A s
 | `Backspace` | Clear the step |
 | `Fn`+`Backspace` | Remove the knob from the pattern |
 
-`LIVE` follows the pattern that is playing. As soon as you move to a step or change something, the page stays on that pattern. Choose `LIVE` again to follow.
+The knobs belong to the active track. Choose another one with `Fn`+`1` to `4`.
 
 Automation and the LFO work together: the LFO swings around the value you drew. You can also automate the LFO's `DEPTH`, for a wobble that grows during a build.
 

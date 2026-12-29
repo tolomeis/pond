@@ -5,6 +5,7 @@
 
 #include "view_registry.h"
 #include "daw_actions.h"
+#include "pattern_picker.h"
 
 #include <stdio.h>
 
@@ -12,24 +13,36 @@ namespace pond {
 namespace views {
 
 void drumOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
-    if (in.navLeft) {
-        state.drumStep = (state.drumStep + NUM_STEPS - 1) % NUM_STEPS;
-        state.dirty = true;
-    }
-    if (in.navRight) {
-        state.drumStep = (state.drumStep + 1) % NUM_STEPS;
-        state.dirty = true;
+    // The cursor goes from the pattern picker through the eight drums, and on to the page below
+    if (state.pickerFocused) {
+        if (in.navDown) {
+            state.pickerFocused = false;
+            state.dirty = true;
+        } else {
+            pickPattern(state, in);
+        }
+        return;
     }
     if (in.navUp) {
-        state.drumLane = (state.drumLane + NUM_DRUM_LANES - 1) % NUM_DRUM_LANES;
+        if (state.drumLane == 0) state.pickerFocused = true;
+        else --state.drumLane;
         state.dirty = true;
+        return;
     }
     if (in.navDown) {
-        state.drumLane = (state.drumLane + 1) % NUM_DRUM_LANES;
+        if (state.drumLane + 1 < NUM_DRUM_LANES) ++state.drumLane;
+        else changePage(state, +1);
         state.dirty = true;
+        return;
+    }
+    if (in.navLeft || in.navRight) {
+        stopFollowing(state);
+        state.drumStep = static_cast<uint8_t>((state.drumStep + (in.navRight ? 1 : NUM_STEPS - 1)) % NUM_STEPS);
     }
 
     uint8_t bit = static_cast<uint8_t>(1U << state.drumLane);
+
+    if (in.enter || in.backspace || in.del || in.plainPressed('z') || in.plainPressed('a')) stopFollowing(state);
 
     // Enter or Z toggles a drum hit at (drumLane, drumStep)
     if (in.enter || in.plainPressed('z')) {
@@ -92,13 +105,15 @@ void drumOnDraw(PondCanvas& canvas, const UiPalette& pal,
     uint8_t bit = static_cast<uint8_t>(1U << state.drumLane);
     bool curHit = (state.activePattern().drumMask[state.drumStep] & bit) != 0;
     bool curAcc = (state.activePattern().drumAccent[state.drumStep] & bit) != 0;
-    snprintf(hdr, sizeof(hdr), "P%u  %s  S%02u  %s",
-             state.currentEditPattern + 1U,
-             DRUM_LANE_SHORT[state.drumLane],
-             state.drumStep + 1,
-             curHit ? (curAcc ? "ACCENT" : "HIT") : "---");
-    canvas.setTextColor(pal.coral);
-    canvas.drawString(hdr, 4, 20);
+    drawPatternPicker(canvas, pal, state, state.pickerFocused);
+    if (!state.pickerFocused) {
+        snprintf(hdr, sizeof(hdr), "%s  STEP %u  %s", DRUM_LANE_SHORT[state.drumLane], state.drumStep + 1U,
+                 curHit ? (curAcc ? "ACCENT" : "HIT") : "--");
+        canvas.setTextDatum(top_right);
+        canvas.setTextColor(pal.coral);
+        canvas.drawString(hdr, SCREEN_W - 6, 20);
+        canvas.setTextDatum(top_left);
+    }
     canvas.drawFastHLine(4, 29, SCREEN_W - 8, pal.border);
 
     int gridX = 24;
@@ -107,8 +122,8 @@ void drumOnDraw(PondCanvas& canvas, const UiPalette& pal,
     int rowH = 11;
 
     // Subtle top beat markers for beats 1 / 5 / 9 / 13 + playhead column tick
-    if (tel.playing) {
-        uint8_t hs = telemetryStep(tel);
+    const int hs = playingStep(state, tel);
+    if (hs >= 0) {
         int hx = gridX + hs * cellW + (hs / 4) * 3;
         canvas.fillRect(hx, gridY - 2, cellW - 2, 2, pal.mint);
     }
@@ -116,7 +131,7 @@ void drumOnDraw(PondCanvas& canvas, const UiPalette& pal,
     for (int l = 0; l < NUM_DRUM_LANES; ++l) {
         int ry = gridY + l * rowH;
         uint8_t lBit = static_cast<uint8_t>(1U << l);
-        bool selLane = (l == state.drumLane);
+        bool selLane = (!state.pickerFocused && l == state.drumLane);
 
         uint16_t lCol = (l == 0) ? pal.coral
                       : (l <= 2) ? pal.amber
@@ -135,8 +150,8 @@ void drumOnDraw(PondCanvas& canvas, const UiPalette& pal,
             int px = gridX + s * cellW + (s / 4) * 3;
             bool hit = (state.activePattern().drumMask[s] & lBit) != 0;
             bool acc = (state.activePattern().drumAccent[s] & lBit) != 0;
-            bool isCursor = (l == state.drumLane && s == state.drumStep);
-            bool isHead = (tel.playing && telemetryStep(tel) == s);
+            bool isCursor = (!state.pickerFocused && l == state.drumLane && s == state.drumStep);
+            bool isHead = (hs == s);
 
             if (hit) {
                 canvas.fillRect(px + 1, ry + 1, cellW - 4, rowH - 4, acc ? pal.text : lCol);

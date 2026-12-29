@@ -186,13 +186,7 @@ void synthOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
     const uint8_t lastRow = static_cast<uint8_t>(ROW_KNOBS + currentPage(state).knobCount - 1);
     if (state.synthRow > lastRow) state.synthRow = lastRow; // The track changed to one with fewer knobs
     if (in.navUp && state.synthRow > 0) --state.synthRow;
-    if (in.navDown && state.synthRow == lastRow) {
-        actions::releaseAllNotes(state, audio);
-        state.autoRow = 0;
-        changePage(state, +1);
-        return;
-    }
-    if (in.navDown) ++state.synthRow;
+    if (in.navDown && state.synthRow < lastRow) ++state.synthRow;
     if (in.navUp || in.navDown) state.dirty = true;
 
     if (state.synthRow >= ROW_KNOBS) {

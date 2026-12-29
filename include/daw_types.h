@@ -537,7 +537,6 @@ struct DawState {
     uint8_t autoRow = 0;                // AUTO page cursor: 0 = pattern, 1.. = automation lane
     uint8_t autoStep = 0;
     uint8_t autoKnob = P_CUTOFF;        // Knob offered on an empty lane
-    bool autoLive = true;               // AUTO page follows the pattern that is playing
     uint8_t lastEntryNote = 60;         // Last note entered in SEQ (reused by Enter toggle)
 
     TrackConfig tracks[NUM_TRACKS];
@@ -566,7 +565,9 @@ struct DawState {
     uint8_t patternIdx = 0;              // Buffer index (0..2) currently live on Core 0
     // uint8_t patternEnabledMask = 0x00;  // Bit `p` set => pattern `p` is enabled for playback (0..7) //!  we use bool inside Pattern. Better? Worse? who knows
 
-    uint8_t currentEditPattern = 0;
+    uint8_t currentEditPattern = 0;     // Pattern shown and edited in SEQ, DRUM and AUTO
+    bool followPlaying = true;          // LIVE: `currentEditPattern` follows the pattern that is playing
+    bool pickerFocused = false;         // SEQ / DRUM cursor is on the pattern picker, above the first row
     uint8_t currentPlayPattern = 0;
     int8_t queuedPattern = -1;           // Pattern queued for next bar boundary (0..7, or -1 if none)
 

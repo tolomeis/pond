@@ -1,10 +1,11 @@
 /**
  * @file view_automation.cpp
- * @brief `AUTO`, the page below SYNTH: the knob movements of a pattern, one lane per knob and one bar per step.
+ * @brief `AUTO`, the page below SEQ and DRUM: the knob movements of a pattern, one lane per knob and one bar per step.
  */
 
 #include "view_registry.h"
 #include "daw_actions.h"
+#include "pattern_picker.h"
 #include "ui_widgets.h"
 
 #include <stdio.h>
@@ -14,18 +15,6 @@ namespace pond {
 namespace views {
 
 namespace {
-
-/** @brief Pattern on screen: the one playing while following, else the one being edited. */
-uint8_t shownPattern(const DawState& state, bool playing) {
-    return (state.autoLive && playing) ? state.currentPlayPattern : state.currentEditPattern;
-}
-
-/** @brief Stays on the pattern on screen, so that it can't change under the user's hands. */
-void holdPattern(DawState& state, uint8_t pattern) {
-    state.currentEditPattern = pattern;
-    state.autoLive = false;
-    state.dirty = true;
-}
 
 bool isUsed(const Pattern& pat, uint8_t track, uint8_t param) {
     for (const MotionLane& lane : pat.motion) if (lane.track == track && lane.param == param) return true;
@@ -62,20 +51,12 @@ void automationOnInput(DawState& state, AudioEngine& audio, const InputFrame& in
     if (in.navDown && state.autoRow < MAX_MOTION_LANES) ++state.autoRow;
     if (in.navUp || in.navDown) state.dirty = true;
 
-    const bool playing = audio.telemetry().playing;
-    const uint8_t pattern = shownPattern(state, playing);
+    const uint8_t pattern = state.currentEditPattern;
     int digit = -1;
     for (int i = 0; i <= 9; ++i) if (in.plainPressed(static_cast<char>('0' + i))) digit = i;
 
-    if (state.autoRow == 0) { // Pattern: LIVE, then P1 to P8
-        if (in.navLeft || in.navRight) {
-            const int now = state.autoLive ? 0 : state.currentEditPattern + 1;
-            const int next = (now + (in.navRight ? 1 : NUM_PATTERNS)) % (NUM_PATTERNS + 1);
-            if (next > 0) holdPattern(state, static_cast<uint8_t>(next - 1));
-            state.autoLive = (next == 0);
-            state.dirty = true;
-        }
-        if (digit >= 1 && digit <= NUM_PATTERNS) holdPattern(state, static_cast<uint8_t>(digit - 1));
+    if (state.autoRow == 0) {
+        pickPattern(state, in);
         return;
     }
 
@@ -90,7 +71,7 @@ void automationOnInput(DawState& state, AudioEngine& audio, const InputFrame& in
             state.dirty = true;
         }
         if (in.enter && knob != P_NONE) {
-            holdPattern(state, pattern);
+            stopFollowing(state);
             state.autoStep = 0;
             actions::addMotion(state, audio, pattern, slot, state.activeTrack, knob);
         }
@@ -98,14 +79,14 @@ void automationOnInput(DawState& state, AudioEngine& audio, const InputFrame& in
     }
 
     if (in.del) {
-        holdPattern(state, pattern);
+        stopFollowing(state);
         actions::removeMotion(state, pattern, slot);
         actions::showToast(state, "LANE REMOVED", 900);
         return;
     }
 
     if (in.adjust) {
-        holdPattern(state, pattern);
+        stopFollowing(state);
         state.autoStep = static_cast<uint8_t>((state.autoStep + NUM_STEPS + in.adjust) % NUM_STEPS);
     }
 
@@ -122,22 +103,18 @@ void automationOnInput(DawState& state, AudioEngine& audio, const InputFrame& in
         val = static_cast<int>(static_cast<float>(percent) * MOTION_SCALE / 100.0f + 0.5f);
     }
     if (val < 0) return;
-    holdPattern(state, pattern);
+    stopFollowing(state);
     actions::setMotionStep(state, pattern, slot, state.autoStep, static_cast<uint8_t>(val));
     if (digit >= 0) state.autoStep = static_cast<uint8_t>((state.autoStep + 1) % NUM_STEPS); // Type a curve
 }
 
 void automationOnDraw(PondCanvas& canvas, const UiPalette& pal, const DawState& state, const AudioTelemetry& tel) {
-    const uint8_t pattern = shownPattern(state, tel.playing);
-    const Pattern& pat = state.editBank.slots[pattern];
-    const int playStep = (tel.playing && state.currentPlayPattern == pattern) ? telemetryStep(tel) : -1;
+    const Pattern& pat = state.activePattern();
+    const int playStep = playingStep(state, tel);
     char buf[40];
 
     // Row 1: pattern, and what is under the cursor
-    if (state.autoRow == 0) canvas.fillRect(1, 20, 2, 8, pal.text);
-    snprintf(buf, sizeof(buf), state.autoLive ? "< LIVE P%u >" : "< P%u >", pattern + 1U);
-    canvas.setTextColor(state.autoLive ? pal.mint : pal.text);
-    canvas.drawString(buf, 6, 20);
+    drawPatternPicker(canvas, pal, state, state.autoRow == 0);
     canvas.drawFastHLine(4, 31, SCREEN_W - 8, pal.border);
 
     // Left: the four lanes, each with a small picture of its curve
