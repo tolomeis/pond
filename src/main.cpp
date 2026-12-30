@@ -16,7 +16,7 @@
  *       2. `initDefaultDawState(gDaw)` populates the 4 tracks and the pre-loaded demo.
  *       3. `gGui.begin()` allocates the 32.4 KB 8-bit sprite while heap is contiguous.
  *       4. `gInput.begin()` attaches our custom FIFO-draining `AdvTcaKeyboardReader`.
- *       5. `gAudio.begin(gDaw)` configures I2S1 DMA (4x128 frames) and spawns the Core 0 `PondAudio` task,
+ *       5. `gAudio.begin(gDaw)` starts the speaker queue and spawns the Core 0 `PondAudio` task,
  *          which boots AMY, loads the 808 + 3 synth tracks, and plays the startup chime.
  *       6. Core 1 waits up to 1.5 s until `bootStage >= 5` (first audio block rendered) before
  *          drawing the main DAW interface.

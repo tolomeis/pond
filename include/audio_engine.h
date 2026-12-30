@@ -20,6 +20,7 @@
 #ifndef POND_PLATFORM_LINUX
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <driver/i2s_std.h>
 #endif
 #include <atomic>
 
@@ -156,8 +157,8 @@ private:
     /** @brief Infinite Core 0 audio loop: drain commands -> step sequencer -> render AMY -> push I2S. */
     void audioTaskLoop();
 
-    /** @brief Configures the Cardputer ADV's ES8311 mono DAC + I2S1 DMA stream (pinned to Core 0). */
-    void configureSpeaker();
+    /** @brief Starts the Cardputer ADV's ES8311 audio chip and the hardware queue that feeds it. */
+    bool configureSpeaker();
 #else
     /** @brief Pulls stereo int16 PCM blocks for the Linux `miniaudio` callback thread. */
     void renderStereoFrames(int16_t* outStereo, uint32_t frameCount);
@@ -412,13 +413,9 @@ private:
 
     static constexpr size_t MAX_BLOCK_SAMPLES = 256; ///< Frame capacity (128 frames used at BLOCK_SIZE_BITS=7).
 #ifndef POND_PLATFORM_LINUX
-    // Triple-buffered mono PCM ring for zero-race handoff to M5Speaker.
-    // M5Speaker.playRaw() queues a pointer to our buffer asynchronously (up to 2 queued buffers),
-    // so using 3 rotating slots ensures Core 0 never overwrites a buffer while I2S DMA is still reading it.
-    static constexpr size_t RING_SLOTS = 3;
-    static constexpr size_t BLOCKS_PER_BUFFER = 2;   ///< AMY blocks rendered per speaker buffer.
-    int16_t _audioRing[RING_SLOTS][MAX_BLOCK_SAMPLES] = {};
-    size_t _ringWriteIdx = 0;            ///< Next ring slot index (cycles 0 -> 1 -> 2 -> 0).
+    /** Blocks waiting in the speaker's queue. More hide longer slow moments, but keys are heard later: 6 are 17 ms. */
+    static constexpr int SPEAKER_BLOCKS = 6;
+    i2s_chan_handle_t _speaker = nullptr;
 #else
     // Stereo leftover buffer when Linux audio daemon asks for non-multiple-of-128 frame counts
     int16_t _linuxLeftover[MAX_BLOCK_SAMPLES * 2] = {};

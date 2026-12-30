@@ -111,48 +111,48 @@ static const float DRUM_BASE_VEL[NUM_DRUM_LANES] = {
 };
 
 #ifndef POND_PLATFORM_LINUX
+/** @brief Runs in the I2S interrupt when every queued block has been played and no new one is there: a real gap. */
+static bool IRAM_ATTR onSpeakerGap(i2s_chan_handle_t, i2s_event_data_t*, void* telemetry) {
+    auto* t = static_cast<AudioTelemetry*>(telemetry);
+    t->dropouts = t->dropouts + 1;
+    return false; // No task to wake up
+}
+
 /**
- * @brief Configures the Cardputer ADV's ES8311 mono DAC & I2S1 DMA stream.
+ * @brief Starts the ES8311 audio chip and the I2S queue that feeds it.
  *
- * Hardware pinout on M5Stack Cardputer ADV (`board_M5CardputerADV = 25`):
- *   - I2S1 BCK = GPIO 41, WS (LRCLK) = GPIO 43, DOUT = GPIO 42 (MCLK unused).
- *   - ES8311 (I2C addr 0x18) is a single-DAC mono codec feeding both the speaker amp and 3.5 mm jack,
- *     so we always stream lean 1-channel mono DMA (256 bytes/block).
- *   - `task_pinned_core = 0`: M5Speaker's mixer/DMA feeder task must NOT share Core 1 with `PondAudio`.
- *     At equal priority (2) FreeRTOS never preempts the AMY render loop for it, so once the sequencer
- *     loads the audio core the DMA ring runs dry (noise, then stall). On Core 0 it only yields to
- *     AMY's helper render task (which sleeps after its half of each block), and its priority 2 still
- *     outranks Arduino `loop()` (priority 1), so UI work can never starve audio output.
+ * Pond writes to the I2S driver itself instead of using `M5Speaker`, which adds silence as soon as its own short
+ * queue is empty, even if the hardware still has sound to play. That left 5.8 ms to make each buffer, and a step that
+ * starts many notes can take longer. Here the whole hardware queue is the safety margin.
+ *
+ * Pins on the Cardputer ADV: BCK = 41, WS (LRCLK) = 43, DOUT = 42, no MCLK: the chip uses BCK as its clock, and is
+ * set up for 32 of them per frame. It has one DAC for the speaker and the headphones, so left and right are the same.
  */
-void AudioEngine::configureSpeaker() {
-    if (M5Cardputer.Speaker.isRunning()) {
-        M5Cardputer.Speaker.end();
-    }
-    auto spk = M5Cardputer.Speaker.config();
-    spk.pin_bck = 41;
-    spk.pin_ws = 43;
-    spk.pin_data_out = 42;
-    spk.pin_mck = I2S_PIN_NO_CHANGE;
-    spk.i2s_port = I2S_NUM_1;
-    spk.sample_rate = AMY_SAMPLE_RATE;
-    spk.stereo = false;         // ES8311 has a single mono DAC
-    spk.magnification = 8;      // Exact ~1.0x unity pass-through in mono at setVolume(255) (16 would double & clip!)
-    spk.task_pinned_core = 0;   // Keep M5Speaker's mixer OFF the PondAudio core (see above)
-    spk.dma_buf_len = AMY_BLOCK_SIZE;
-    spk.dma_buf_count = 3;
-    M5Cardputer.Speaker.config(spk);
-    // Wake PondAudio the moment a buffer is free instead of polling once per 1 ms tick
-    M5Cardputer.Speaker.setBufferReleaseCallback(this, [](void* self, const void*, uint8_t) {
-        TaskHandle_t task = static_cast<AudioEngine*>(self)->_taskHandle;
-        if (task) xTaskNotifyGive(task);
-    });
-    M5Cardputer.Speaker.begin();
-    //M5Cardputer.Speaker.setVolume(static_cast<uint8_t>(_masterVol * 255.0f));
-    // Leave M5Speaker at unity (255); Master Volume drives AMY's pre-clipper bus gain (`e.volume`)
-    // so lowering volume gives real headroom before soft-clipping and smoothly ramps without clicks.
-    M5Cardputer.Speaker.setVolume(255);
-    M5Cardputer.Speaker.setAllChannelVolume(255);
-    M5Cardputer.Speaker.setChannelVolume(0, 255);
+bool AudioEngine::configureSpeaker() {
+    // M5Unified knows how to wake up the chip. `begin()` does that and `end()` leaves it on, freeing the I2S port
+    if (!M5Cardputer.Speaker.begin()) return false;
+    M5Cardputer.Speaker.end();
+
+    i2s_chan_config_t channel = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_MASTER);
+    channel.dma_desc_num = SPEAKER_BLOCKS;
+    channel.dma_frame_num = AMY_BLOCK_SIZE;
+    channel.auto_clear = true; // Silence in a gap, instead of the last block again and again
+    if (i2s_new_channel(&channel, &_speaker, nullptr) != ESP_OK) return false;
+
+    i2s_std_config_t format = {};
+    format.clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(AMY_SAMPLE_RATE);
+    format.slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO);
+    format.gpio_cfg.mclk = I2S_GPIO_UNUSED;
+    format.gpio_cfg.bclk = GPIO_NUM_41;
+    format.gpio_cfg.ws = GPIO_NUM_43;
+    format.gpio_cfg.dout = GPIO_NUM_42;
+    format.gpio_cfg.din = I2S_GPIO_UNUSED;
+    if (i2s_channel_init_std_mode(_speaker, &format) != ESP_OK) return false;
+
+    i2s_event_callbacks_t events = {};
+    events.on_send_q_ovf = onSpeakerGap;
+    i2s_channel_register_event_callback(_speaker, &events, &_telemetry);
+    return true; // `audioTaskLoop()` starts it once there is something to play
 }
 #endif // !POND_PLATFORM_LINUX
 
@@ -188,7 +188,7 @@ bool AudioEngine::begin(const DawState& initialState) {
 
 #ifndef POND_PLATFORM_LINUX
     // Grove Port A (G1/G2) is left untouched here so it stays dedicated to UART MIDI.
-    configureSpeaker();
+    if (!configureSpeaker()) return false;
     _initialized = true;
 
     // Pin dedicated AMY audio + sequencer task exclusively to Core 1:
@@ -196,7 +196,7 @@ bool AudioEngine::begin(const DawState& initialState) {
     //   - Priority: 2 — above idle (0) and Arduino loop (1), keeping audio stutter-free
     //   - Core ID: 1 — AMY's multicore helper render task is hard-pinned to Core 0
     //     (`AMY_RENDER_TASK_COREID` in amy.h), so PondAudio must live on the other core.
-    //     The UI loop, M5Speaker task and hardware ISRs all sit on Core 0 (`-DARDUINO_RUNNING_CORE=0`).
+    //     The UI loop and hardware ISRs all sit on Core 0 (`-DARDUINO_RUNNING_CORE=0`).
     BaseType_t ok = xTaskCreatePinnedToCore(
         audioTaskEntry,
         "PondAudio",
@@ -734,7 +734,7 @@ void AudioEngine::playLiveNote(uint8_t track, uint8_t note, float velocity) {
  *
  * Memory & CPU tuning for ESP32-S3FN8 (320 KB internal DRAM, no PSRAM):
  *   - `cfg.audio = AMY_AUDIO_IS_NONE`: we pull PCM blocks manually via `amy_update()` and feed
- *     them to `M5Cardputer.Speaker`, so AMY does not spawn its own I2S driver or extra tasks.
+ *     them to the speaker's queue, so AMY does not spawn its own I2S driver or extra tasks.
  *   - `reverb = 0`, `chorus = 0`, `echo = 0`: AMY's stereo reverb takes ~110 KB and its echo
  *     ~260 KB, so `FxBus` provides small mono versions through the bus postprocess hook instead.
  *   - `multicore = 1`, `multithread = 0`: `amy_update()` (called from this Core 1 task) wakes AMY's
@@ -1814,6 +1814,8 @@ int16_t* AudioEngine::renderOneBlock() {
     int16_t* rendered = amy_simple_fill_buffer();
 #else
     int16_t* rendered = amy_update();
+    // In mono AMY swaps each pair of samples for its own I2S driver. Swap them back before anything else touches them
+    if (rendered) for (size_t i = 0; i < AMY_BLOCK_SIZE; i += 2) std::swap(rendered[i], rendered[i + 1]);
 #endif
     // Snapshot any newly-loaded patch's factory osc 0 filter now that its deltas have settled
     for (uint8_t t = 0; t < NUM_MELODIC_TRACKS; ++t) {
@@ -1823,7 +1825,7 @@ int16_t* AudioEngine::renderOneBlock() {
     }
 
     // Average DSP load, including commands, sequencer and modulation. Single blocks may exceed the budget
-    // when a step starts several notes; the speaker queue absorbs that (see `_telemetry.dropouts`).
+    // when a step starts several notes; the speaker's queue absorbs that (see `_telemetry.dropouts`).
     _renderUsAvg += (static_cast<float>(platform::nowUs() - t0) - _renderUsAvg) * (1.0f / 64.0f);
     _telemetry.renderUs = static_cast<uint32_t>(_renderUsAvg);
     if (_telemetry.bootStage < 4) _telemetry.bootStage = 4;
@@ -1866,43 +1868,31 @@ int16_t* AudioEngine::renderOneBlock() {
 
 #ifndef POND_PLATFORM_LINUX
 /**
- * @brief Main ESP32 audio loop: paces to `M5Speaker`'s 2-slot queue and pushes mono PCM.
+ * @brief Main ESP32 audio loop: makes blocks and puts them in the speaker's queue.
  */
 void AudioEngine::audioTaskLoop() {
+    static_assert(AMY_NCHANS == 1, "patch_amy.py did not run");
     initAmy();
 
-    // M5Speaker queues one buffer behind the playing one and inserts silence as soon as that queue is
-    // empty, however full its DMA is. Two blocks per buffer give each refill a 5.8 ms deadline and let
-    // a slow block borrow time from its neighbour.
-    static_assert(AMY_NCHANS == 1, "patch_amy.py did not run");
-    static_assert(BLOCKS_PER_BUFFER * AMY_BLOCK_SIZE <= MAX_BLOCK_SAMPLES, "enlarge _audioRing");
-    uint8_t busyBuffers = 0;
-    bool started = false;
+    int16_t frames[AMY_BLOCK_SIZE * 2]; // The same sample for left and right
+    int blocksWithoutPause = 0;
+    if (_speaker) i2s_channel_enable(_speaker);
 
     while (true) {
-        if (M5Cardputer.Speaker.isPlaying(0) >= 2) {
-            busyBuffers = 0;
-            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(10));
-            continue;
-        }
-        if (started && M5Cardputer.Speaker.isPlaying(0) == 0) _telemetry.dropouts = _telemetry.dropouts + 1;
+        const int16_t* rendered = renderOneBlock();
+        for (size_t i = 0; i < AMY_BLOCK_SIZE; ++i) frames[2 * i] = frames[2 * i + 1] = rendered ? rendered[i] : 0;
 
-        // Overloaded: let the idle task run now and then, or the watchdog resets the device
-        if (++busyBuffers >= 8) {
-            busyBuffers = 0;
+        // Waits here until the queue has room, which is what keeps this loop in time
+        const uint32_t before = platform::nowUs();
+        size_t written = 0;
+        if (!_speaker || i2s_channel_write(_speaker, frames, sizeof(frames), &written, 100) != ESP_OK) vTaskDelay(1);
+
+        // Overloaded for longer than the queue can hide: let the idle task run, or the watchdog resets the device
+        blocksWithoutPause = (platform::nowUs() - before > 100) ? 0 : blocksWithoutPause + 1;
+        if (blocksWithoutPause >= 4 * SPEAKER_BLOCKS) {
+            blocksWithoutPause = 0;
             vTaskDelay(1);
         }
-
-        int16_t* dst = _audioRing[_ringWriteIdx];
-        for (size_t b = 0; b < BLOCKS_PER_BUFFER; ++b, dst += AMY_BLOCK_SIZE) {
-            const int16_t* rendered = renderOneBlock();
-            // In mono AMY swaps each pair of samples for its own I2S driver; swap them back
-            for (size_t i = 0; i < AMY_BLOCK_SIZE; ++i) dst[i] = rendered ? rendered[i ^ 1U] : 0;
-        }
-        M5Cardputer.Speaker.playRaw(_audioRing[_ringWriteIdx], BLOCKS_PER_BUFFER * AMY_BLOCK_SIZE,
-                                    AMY_SAMPLE_RATE, false, 1, 0, false);
-        started = true;
-        _ringWriteIdx = (_ringWriteIdx + 1) % RING_SLOTS;
     }
 }
 #else
