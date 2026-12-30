@@ -56,6 +56,7 @@ namespace pond {
 
 static AudioEngine* sEngine = nullptr; // AMY's bus hook has no user pointer
 
+static constexpr int KICK_LANE = 0; // In `DRUM_LANE_NOTES`
 static constexpr uint32_t paramBit(uint8_t id) { return 1UL << id; }
 static constexpr uint32_t FILTER_KNOBS = paramBit(P_CUTOFF) | paramBit(P_RESONANCE);
 static constexpr uint8_t CC_UNKNOWN = 0xFF;
@@ -544,17 +545,21 @@ void AudioEngine::setMono(uint8_t track, bool mono) {
     applyParamGroups(track, PF_FILTER | PF_ADSR | PF_OSC);
 }
 
+float AudioEngine::masterGain() const {
+    const float v = _masterVol < 0.0f ? 0.0f : (_masterVol > 1.0f ? 1.0f : _masterVol);
+    return v * sqrtf(v) * 1.4f;
+}
+
 void AudioEngine::applyMasterVolume() {
-    // Perceptual curve (vol^1.5 * 1.4) applied in AMY's high-precision summing bus BEFORE
+    // The perceptual curve of `masterGain()` is applied in AMY's high-precision summing bus BEFORE
     // soft-clipping and smoothly sample-ramped across the block by AMY (zero clicks):
     //   0.40 -> 0.35 (clean default headroom)
     //   0.75 -> 0.91 (full punchy mix)
     //   1.00 -> 1.40 (loud max output, gently engages AMY soft-clipper on big peaks)
-    float v = _masterVol < 0.0f ? 0.0f : (_masterVol > 1.0f ? 1.0f : _masterVol);
     for (uint8_t bus = 0; bus < NUM_TRACKS; ++bus) {
         amy_event e = amy_default_event();
         e.bus = bus;
-        e.volume = v * sqrtf(v) * 1.4f * busMonoGain(AMY_NCHANS);
+        e.volume = masterGain() * busMonoGain(AMY_NCHANS);
         amy_add_event(&e);
     }
 }
@@ -719,7 +724,9 @@ void AudioEngine::playDrum(int lane, float velocity) {
 
 void AudioEngine::playLiveNote(uint8_t track, uint8_t note, float velocity) {
     if (track == DRUM_TRACK) {
-        playDrum(drumLaneForNote(note), velocity);
+        const int lane = drumLaneForNote(note);
+        if (lane == KICK_LANE) _beatsSinceKick = 0.0f;
+        playDrum(lane, velocity);
         return;
     }
     amy_event e = amy_default_event();
@@ -747,6 +754,7 @@ void AudioEngine::initAmy() {
     _telemetry.bootStage = 1;
     _telemetry.live = _eff;
     _telemetry.liveMask = _modMask;
+    _telemetry.liveGlobals = _effGlobals;
 
     amy_config_t cfg = amy_default_config();
     cfg.audio = AMY_AUDIO_IS_NONE;
@@ -1227,7 +1235,41 @@ void AudioEngine::sendMovedCcs(uint8_t track, const float* target, uint32_t mask
     }
 }
 
+float AudioEngine::kickDip() const {
+    constexpr float DIP_BEATS = 0.75f;
+    if (_beatsSinceKick >= DIP_BEATS) return 0.0f;
+    const float left = 1.0f - _beatsSinceKick / DIP_BEATS;
+    return left * left;
+}
+
+void AudioEngine::tickGlobalMotion() {
+    uint32_t mask = 0;
+    float target[GLOBAL_PARAM_COUNT];
+    memcpy(target, _globals, sizeof(target));
+    const PatternBank* bank = _patternBankPtr.load(std::memory_order_acquire);
+    if (_playing && bank) {
+        for (const MotionLane& lane : bank->slots[_currentPlayPattern].motion) {
+            if (!isGlobalParam(lane.param)) continue;
+            const int i = lane.param - P_GLOBAL_FIRST;
+            if (motionValue(lane, target[i])) mask |= 1UL << i;
+        }
+    }
+    memcpy(_effGlobals, target, sizeof(target));
+    _telemetry.liveGlobalMask = mask;
+}
+
+void AudioEngine::applyLofi(int16_t* samples) {
+    const auto knob = [this](uint8_t id) { return _effGlobals[id - P_GLOBAL_FIRST]; };
+    Lofi::Amounts amounts;
+    // The needle is on the record only while the song plays, and the kick pushes the noise down like a compressor
+    amounts.dust = _playing ? knob(P_DUST) * (1.0f - 0.6f * kickDip()) : 0.0f;
+    amounts.wobble = knob(P_WOBBLE);
+    amounts.age = knob(P_AGE);
+    _lofi.process(samples, AMY_BLOCK_SIZE, AMY_NCHANS, amounts, masterGain());
+}
+
 void AudioEngine::tickModulation() {
+    tickGlobalMotion();
     for (uint8_t t = 0; t < NUM_TRACKS; ++t) {
         const float beats = LFO_RATE_BEATS[static_cast<int>(_tracks[t].p[P_LFO_RATE])];
         _lfoPhase[t] += static_cast<float>(AMY_BLOCK_SIZE) * static_cast<float>(_bpm) /
@@ -1288,9 +1330,13 @@ void AudioEngine::busHook(uint16_t bus, int32_t* buf, uint16_t len) {
     if (!self || bus >= NUM_TRACKS) return;
     if (bus == 0) self->_fx.beginBlock();
 
+    // Before the level, like a pedal before a mixer. Measured on real songs: the 808 is about five times louder
+    const float usualPeak = (bus == DRUM_TRACK) ? 6.0f : 1.25f;
+    self->_drive[bus].process(buf, len, AMY_NCHANS, self->_eff[bus][P_DRIVE], usualPeak);
+
     // Track level, eased over a few blocks and ramped per sample so faders and LFOs never click
     float& gain = self->_busGain[bus];
-    const float target = self->_eff[bus][P_VOLUME];
+    const float target = self->_eff[bus][P_VOLUME] * (1.0f - self->_eff[bus][P_DUCK] * self->kickDip());
     const float start = gain;
     gain = (fabsf(target - start) < 0.0005f) ? target : start + (target - start) * 0.4f;
     constexpr float Q30 = 1073741824.0f;
@@ -1305,10 +1351,10 @@ void AudioEngine::busHook(uint16_t bus, int32_t* buf, uint16_t len) {
 
     self->_fx.addSend(static_cast<uint8_t>(bus), buf, len, AMY_NCHANS, self->_eff[bus][P_DELAY_SEND], self->_eff[bus][P_REVERB_SEND]);
     if (bus == NUM_TRACKS - 1) {
-        const float beats = DELAY_TIME_BEATS[static_cast<int>(self->_globals[P_DELAY_TIME - P_GLOBAL_FIRST])];
+        const float beats = DELAY_TIME_BEATS[static_cast<int>(self->_effGlobals[P_DELAY_TIME - P_GLOBAL_FIRST])];
         self->_fx.setDelay(beats * 60.0f * static_cast<float>(AMY_SAMPLE_RATE) / static_cast<float>(self->_bpm),
-                           self->_globals[P_DELAY_FEEDBACK - P_GLOBAL_FIRST]);
-        self->_fx.setReverb(self->_globals[P_REVERB_SIZE - P_GLOBAL_FIRST]);
+                           self->_effGlobals[P_DELAY_FEEDBACK - P_GLOBAL_FIRST]);
+        self->_fx.setReverb(self->_effGlobals[P_REVERB_SIZE - P_GLOBAL_FIRST]);
         self->_fx.render(buf, len, AMY_NCHANS);
     }
 }
@@ -1539,6 +1585,7 @@ void AudioEngine::triggerStep(uint8_t step) {
                 ((_midiOutFlags.load(std::memory_order_relaxed) & MIDI_FLAG_OUT_SEQ) != 0);
             const uint8_t drCh = midiChannelForTrack(DRUM_TRACK);
             bool anyAccent = false;
+            if (hits & (1U << KICK_LANE)) _beatsSinceKick = 0.0f; // Also when the drums are on another instrument
             for (int lane = 0; lane < NUM_DRUM_LANES; ++lane) {
                 uint8_t bit = static_cast<uint8_t>(1U << lane);
                 if (hits & bit) {
@@ -1802,6 +1849,7 @@ int16_t* AudioEngine::renderOneBlock() {
 
     // 2. Advance block-quantized 4-track sequencer (with swing and gates)
     //    and SEQ audition preview auto-release timers (active even when transport is stopped)
+    _beatsSinceKick += static_cast<float>(AMY_BLOCK_SIZE) * static_cast<float>(_bpm) / (60.0f * AMY_SAMPLE_RATE);
     advancePreviewGates(AMY_BLOCK_SIZE);
     advanceSequencer(AMY_BLOCK_SIZE);
     tickModulation();
@@ -1817,6 +1865,8 @@ int16_t* AudioEngine::renderOneBlock() {
     // In mono AMY swaps each pair of samples for its own I2S driver. Swap them back before anything else touches them
     if (rendered) for (size_t i = 0; i < AMY_BLOCK_SIZE; i += 2) std::swap(rendered[i], rendered[i + 1]);
 #endif
+    if (rendered) applyLofi(rendered);
+
     // Snapshot any newly-loaded patch's factory osc 0 filter now that its deltas have settled
     for (uint8_t t = 0; t < NUM_MELODIC_TRACKS; ++t) {
         if (_pendingFilterSnapshot[t]) {

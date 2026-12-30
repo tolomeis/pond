@@ -62,6 +62,8 @@ Write `engine` first and `patch` second: each one resets the knobs to the sound 
 | `lfo depth` | Percent |
 | `lfo target` | Name of the knob it moves, such as `cutoff` |
 | `delay`, `reverb` | How much of the track goes to each effect, in percent |
+| `drive` | Distortion, in percent |
+| `duck` | How far each bass drum hit pushes the track down, in percent. Not for drums |
 
 `analog` also has `shape`, `width`, `detune`, `sub`, `noise` and `filter env`. `additive` also has `bright`, `even`, `peak`, `damp`, `move` and `speed`. All are percents.
 
@@ -72,6 +74,8 @@ If no filter line is present, the patch keeps its own filter. The same goes for 
 ## `[effects]`
 
 `delay time` (a label, such as `1/8D`), `delay feedback` (percent) and `reverb size` (percent), shared by all tracks.
+
+`dust`, `wobble` and `age` (percent) make the whole mix sound like an old record. Without them, they are off.
 
 ## `[midi]`
 
@@ -128,6 +132,8 @@ They combine in that order: `F#3/4!~`, `C4+E4+G4:2!`. Length, accent and slide b
 ```
 motion 1 cutoff: 20 35.4 50 80 | . . . . | . . . . | . . . .
 ```
+
+`motion all <effect>` moves `dust`, `wobble` or `age`, which are shared by all tracks: `motion all age: 80 60 40 20`.
 
 ## For programmers
 

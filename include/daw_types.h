@@ -295,13 +295,15 @@ static constexpr int MAX_MOTION_LANES = 4;      // Recorded knob movements per p
 static constexpr uint8_t MOTION_EMPTY = 0xFF;   // Step without a recorded value
 static constexpr float MOTION_SCALE = 254.0f;   // Stored 0..254 = parameter 0..1
 
-/** @brief One recorded knob movement: a value per step for one parameter of one track. */
+/** @brief One recorded knob movement: a value per step for one parameter of one track (or of all, then `track` is 0). */
 struct MotionLane {
     uint8_t track = 0;
     uint8_t param = P_NONE;         // `ParamId`, or P_NONE when the lane is free
     uint8_t val[NUM_STEPS];         // MOTION_EMPTY = parameter stays at its knob value
     MotionLane() { memset(val, MOTION_EMPTY, sizeof(val)); }
     bool used() const { return param != P_NONE; }
+    /** @brief True if this lane moves knob `id` of track `t`. For knobs shared by all tracks, `t` doesn't matter. */
+    bool moves(uint8_t t, uint8_t id) const { return param == id && (track == t || isGlobalParam(id)); }
 };
 
 /**
@@ -471,6 +473,8 @@ struct AudioTelemetry {
     // Where automation and the LFO are moving the knobs right now. Point into the engine
     const float (*live)[TRACK_PARAM_COUNT];
     const uint32_t* liveMask;               // Per track: bit `id` set while that knob is being moved
+    const float* liveGlobals;               // The same for the knobs shared by all tracks
+    volatile uint32_t liveGlobalMask;       // Bit `id - P_GLOBAL_FIRST`
 
     /** @brief Playing, or something can be heard. Animations stop otherwise, so nothing may depend on their clock. */
     bool sounding() const {
@@ -481,7 +485,13 @@ struct AudioTelemetry {
 
     /** @brief True while automation or the LFO is heard moving a knob. In silence, show the knob itself. */
     bool isLive(uint8_t track, uint8_t id) const {
+        if (isGlobalParam(id)) return sounding() && ((liveGlobalMask >> (id - P_GLOBAL_FIRST)) & 1U);
         return sounding() && liveMask && id < TRACK_PARAM_COUNT && ((liveMask[track] >> id) & 1U);
+    }
+
+    /** @brief Where a knob for which `isLive()` is true is now. */
+    float liveValue(uint8_t track, uint8_t id) const {
+        return isGlobalParam(id) ? liveGlobals[id - P_GLOBAL_FIRST] : live[track][id];
     }
 };
 

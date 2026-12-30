@@ -26,7 +26,7 @@ const char* const TRACK_KEYS[P_OSC1] = {
 };
 const char* const ANALOG_KEYS[6] = {"shape", "width", "detune", "sub", "noise", "filter env"};
 const char* const ADDITIVE_KEYS[6] = {"bright", "even", "peak", "damp", "move", "speed"};
-const char* const EFFECT_KEYS[GLOBAL_PARAM_COUNT] = {"delay time", "delay feedback", "reverb size"};
+const char* const EFFECT_KEYS[GLOBAL_PARAM_COUNT] = {"delay time", "delay feedback", "reverb size", "dust", "wobble", "age"};
 const char* const TRACK_WORDS[NUM_TRACKS] = {"t1", "t2", "t3", "drums"};
 const char* const OLD_TRACK_WORDS[NUM_TRACKS] = {"lead", "bass", "keys", "drums"}; // Still read, never written
 
@@ -65,6 +65,8 @@ char* trim(char* s) {
 const char* paramKey(EngineType engine, uint8_t id) {
     if (id < P_OSC1) return TRACK_KEYS[id];
     if (id == P_VOICES) return "voices";
+    if (id == P_DRIVE) return "drive";
+    if (id == P_DUCK) return "duck";
     if (id > P_OSC6) return nullptr;
     if (engine == ENGINE_ANALOG) return ANALOG_KEYS[id - P_OSC1];
     return (engine == ENGINE_ADDITIVE) ? ADDITIVE_KEYS[id - P_OSC1] : nullptr;
@@ -353,9 +355,13 @@ void writePattern(Lines& out, uint8_t p, const Pattern& pat, const DawState& sta
     }
     for (const MotionLane& lane : pat.motion) {
         if (!lane.used() || lane.track >= NUM_TRACKS) continue;
-        const char* key = paramKey(state.tracks[lane.track].engine, lane.param);
-        if (!key) continue; // Recorded on an engine the track no longer uses
-        out.add("motion %u %s: ", lane.track + 1U, key);
+        if (isGlobalParam(lane.param)) {
+            out.add("motion all %s: ", EFFECT_KEYS[lane.param - P_GLOBAL_FIRST]);
+        } else {
+            const char* key = paramKey(state.tracks[lane.track].engine, lane.param);
+            if (!key) continue; // Recorded on an engine the track no longer uses
+            out.add("motion %u %s: ", lane.track + 1U, key);
+        }
         for (int s = 0; s < NUM_STEPS; ++s) {
             if (s > 0 && s % 4 == 0) out.add("| ");
             if (lane.val[s] == MOTION_EMPTY) out.add(".");
@@ -411,7 +417,9 @@ bool write(const DawState& state, uint8_t parts, Sink sink, void* ctx) {
         out.add("[effects]");
         out.end();
         for (int i = 0; i < GLOBAL_PARAM_COUNT; ++i) {
-            writeParam(out, EFFECT_KEYS[i], ENGINE_JUNO, static_cast<uint8_t>(P_GLOBAL_FIRST + i), state.globals[i]);
+            const uint8_t id = static_cast<uint8_t>(P_GLOBAL_FIRST + i);
+            if (id >= P_DUST && state.globals[i] <= 0.0f) continue; // Off. Older readers don't know these
+            writeParam(out, EFFECT_KEYS[i], ENGINE_JUNO, id, state.globals[i]);
         }
     }
     if (parts & PART_MIDI) writeMidi(out, state.midi);
@@ -697,13 +705,19 @@ bool Parser::parsePattern(char* key, char* value) {
     MotionLane* lane = nullptr;
     MotionLane parsed;
     if (melodic < 0) {
-        // "motion <track> <knob>". Each engine has its own knob names, so the name alone identifies it
-        const char* target = after(key, "motion ");
+        // "motion <track> <knob>", or "motion all <effect>". Each engine has its own knob names, so the name alone identifies it
+        char* target = after(key, "motion ");
         if (!target) return false;
-        const int t = target[0] - '1';
-        if (t < 0 || t >= NUM_TRACKS || target[1] != ' ') return false;
-        uint8_t id = findParam(ENGINE_ANALOG, target + 2);
-        if (id == P_NONE) id = findParam(ENGINE_ADDITIVE, target + 2);
+        int t = 0;
+        uint8_t id = P_NONE;
+        if (const char* effect = after(target, "all ")) { // A knob shared by all tracks
+            for (int i = 0; i < GLOBAL_PARAM_COUNT; ++i) if (same(EFFECT_KEYS[i], effect)) id = static_cast<uint8_t>(P_GLOBAL_FIRST + i);
+        } else {
+            t = target[0] - '1';
+            if (t < 0 || t >= NUM_TRACKS || target[1] != ' ') return false;
+            id = findParam(ENGINE_ANALOG, target + 2);
+            if (id == P_NONE) id = findParam(ENGINE_ADDITIVE, target + 2);
+        }
         if (id == P_NONE || !(paramDef(id).flags & PF_MOD)) return false;
         if (t == DRUM_TRACK && (paramDef(id).flags & PF_MELODIC)) return false;
         parsed.track = static_cast<uint8_t>(t);

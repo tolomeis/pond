@@ -1,7 +1,7 @@
 /**
  * @file view_synth.cpp
  * @brief `VIEW_SYNTH`: Per-track sound design. Sub-pages: Pond engines (`OSC`), filter (`FLT`), amp envelope and MONO/POLY (`ENV`),
- *        LFO (`LFO`) and delay/reverb sends (`FX`).
+ *        LFO (`LFO`) and effects (`FX`).
  */
 
 #include "view_registry.h"
@@ -27,7 +27,7 @@ struct PageDef {
     uint8_t groups; ///< `ParamFlags` groups reset by Backspace
     bool drums;     ///< Available for the drum track
     uint8_t knobCount;
-    ParamId knobs[6];
+    ParamId knobs[10];
 };
 
 const PageDef PAGES[SYNTH_PAGE_COUNT] = {
@@ -38,8 +38,8 @@ const PageDef PAGES[SYNTH_PAGE_COUNT] = {
                                   P_ENV_SUSTAIN, P_ENV_RELEASE, P_VOICES}},
     {"LFO", PF_LFO,    true,  4, {P_LFO_RATE, P_LFO_DEPTH,
                                   P_LFO_SHAPE, P_LFO_DEST}},
-    {"FX",  PF_FX,     true,  5, {P_DELAY_SEND, P_REVERB_SEND,
-                                  P_DELAY_TIME, P_DELAY_FEEDBACK, P_REVERB_SIZE}},
+    {"FX",  PF_FX,     true, 10, {P_DELAY_SEND, P_REVERB_SEND, P_DRIVE, P_DUCK,
+                                  P_DELAY_TIME, P_DELAY_FEEDBACK, P_REVERB_SIZE, P_DUST, P_WOBBLE, P_AGE}},
 };
 
 /** @brief True if the selected track has this page: drums only LFO and FX, OSC only Pond's engines. */
@@ -57,6 +57,11 @@ uint8_t currentPageIndex(const DawState& state) {
     return page;
 }
 
+/** @brief True if knob `i` of `page` does nothing on this track. It is not drawn, and the cursor jumps over it. */
+bool isHidden(const DawState& state, const PageDef& page, int i) {
+    return i >= 0 && state.activeTrack >= NUM_MELODIC_TRACKS && (paramDef(page.knobs[i]).flags & PF_MELODIC);
+}
+
 const PageDef& currentPage(const DawState& state) { return PAGES[currentPageIndex(state)]; }
 
 /**
@@ -64,19 +69,18 @@ const PageDef& currentPage(const DawState& state) { return PAGES[currentPageInde
  *        and a mark shows where the knob was left.
  */
 void drawKnobRow(PondCanvas& canvas, const UiPalette& pal, const DawState& state, const AudioTelemetry& tel, uint8_t track,
-                 ParamId id, int y, int w, int labelW, bool active, bool focused, uint16_t col) {
-    constexpr int VALUE_W = 32;
+                 ParamId id, int y, int w, int labelW, bool active, bool focused, uint16_t col, int x = 6, int valueW = 32) {
     char val[12];
     const float v = state.param(track, id);
     const bool live = tel.isLive(track, id);
     const uint8_t engine = state.tracks[track].engine;
     if (active) formatEngineParam(engine, id, v, val, sizeof(val));
     else snprintf(val, sizeof(val), "----");
-    ui::drawLabeledParam(canvas, pal, 6, y, w, engineParamName(engine, id), val,
-                         paramNorm(id, live ? tel.live[track][id] : v), active || live, col, focused, labelW, VALUE_W);
+    ui::drawLabeledParam(canvas, pal, x, y, w, engineParamName(engine, id), val,
+                         paramNorm(id, live ? tel.liveValue(track, id) : v), active || live, col, focused, labelW, valueW);
     if (live && active) {
-        const int barW = w - labelW - VALUE_W - 2; // As in `drawLabeledParam()`
-        canvas.drawFastVLine(6 + labelW + static_cast<int>(v * static_cast<float>(barW - 2) + 0.5f), y, 9, pal.text);
+        const int barW = w - labelW - valueW - 2; // As in `drawLabeledParam()`
+        canvas.drawFastVLine(x + labelW + static_cast<int>(v * static_cast<float>(barW - 2) + 0.5f), y, 9, pal.text);
     }
 }
 
@@ -187,6 +191,7 @@ void synthOnInput(DawState& state, AudioEngine& audio, const InputFrame& in) {
     if (state.synthRow > lastRow) state.synthRow = lastRow; // The track changed to one with fewer knobs
     if (in.navUp && state.synthRow > 0) --state.synthRow;
     if (in.navDown && state.synthRow < lastRow) ++state.synthRow;
+    if (isHidden(state, currentPage(state), state.synthRow - ROW_KNOBS)) state.synthRow += in.navUp ? -1 : +1;
     if (in.navUp || in.navDown) state.dirty = true;
 
     if (state.synthRow >= ROW_KNOBS) {
@@ -314,7 +319,7 @@ void synthOnDraw(PondCanvas& canvas, const UiPalette& pal,
         canvas.setTextDatum(top_left);
     }
 
-    if (pageIdx == SYNTH_PAGE_OSC && focus >= 0 && focus < page.knobCount) {
+    if ((pageIdx == SYNTH_PAGE_OSC || pageIdx == SYNTH_PAGE_FX) && focus >= 0 && focus < page.knobCount) {
         canvas.setTextColor(pal.muted); // Say in words what the selected knob does
         canvas.setTextDatum(top_right);
         canvas.drawString(engineParamHint(tr.engine, page.knobs[focus]), SCREEN_W - 6, 35);
@@ -359,15 +364,19 @@ void synthOnDraw(PondCanvas& canvas, const UiPalette& pal,
             break;
 
         case SYNTH_PAGE_FX:
-            // Two sends for this track, then the settings shared by all tracks
-            for (uint8_t i = 0; i < page.knobCount; ++i) {
-                drawKnobRow(canvas, pal, state, tel, trIdx, page.knobs[i], (i < 2 ? 50 : 54) + i * 13, 150, 40,
-                            true, focus == i, i < 2 ? tCol : rowCols[i]);
-            }
-            canvas.drawFastHLine(4, 76, SCREEN_W - 8, pal.border);
+            // Left: this track. Right: the settings shared by all tracks
             canvas.setTextColor(pal.muted);
-            canvas.drawString("THIS TRACK", 170, 56);
-            canvas.drawString("ALL TRACKS", 170, 92);
+            canvas.drawString("THIS TRACK", 6, 49);
+            canvas.drawString("ALL TRACKS", 126, 49);
+            canvas.drawFastVLine(119, 50, 68, pal.border);
+            for (uint8_t i = 0; i < page.knobCount; ++i) {
+                if (isHidden(state, page, i)) continue;
+                const bool shared = isGlobalParam(page.knobs[i]);
+                const int row = shared ? i - 4 : i;
+                const uint16_t col = !shared ? tCol : (page.knobs[i] >= P_DUST ? pal.amber : pal.cyan);
+                drawKnobRow(canvas, pal, state, tel, trIdx, page.knobs[i], 59 + row * 10, 108, 40,
+                            true, focus == i, col, shared ? 126 : 6, 26);
+            }
             break;
 
         case SYNTH_PAGE_FILTER:

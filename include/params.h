@@ -39,6 +39,8 @@ enum ParamId : uint8_t {
     P_OSC5,
     P_OSC6,
     P_VOICES, ///< 0 = POLY, 1 = MONO, see `TrackConfig::isMono()`
+    P_DRIVE,  ///< Distortion of the track
+    P_DUCK,   ///< Sidechain: how far every kick pushes the track down
     TRACK_PARAM_COUNT,
 
     // Shared by all tracks (stored in `DawState::globals[]`)
@@ -46,6 +48,9 @@ enum ParamId : uint8_t {
     P_DELAY_TIME = P_GLOBAL_FIRST,
     P_DELAY_FEEDBACK,
     P_REVERB_SIZE,
+    P_DUST,   ///< Old record on the whole mix, see `lofi.h`: hiss and clicks,
+    P_WOBBLE, ///< pitch drift,
+    P_AGE,    ///< and distortion, crushing and narrow tone
     P_GLOBAL_END,
 
     P_NONE = 0xFF
@@ -108,7 +113,7 @@ const char* engineParamName(uint8_t engine, uint8_t id);
 static constexpr float SHAPE_TRIANGLE = 0.3f;
 static constexpr float SHAPE_SAW = 0.65f;
 
-/** @brief What an OSC knob does, in at most 18 characters ("" for other knobs). */
+/** @brief What an OSC or FX knob does, in at most 18 characters ("" for other knobs). */
 const char* engineParamHint(uint8_t engine, uint8_t id);
 
 /** @brief Like `formatParam()`, but aware of engine-specific knobs and LFO destinations. */

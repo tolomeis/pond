@@ -17,27 +17,35 @@ namespace views {
 namespace {
 
 bool isUsed(const Pattern& pat, uint8_t track, uint8_t param) {
-    for (const MotionLane& lane : pat.motion) if (lane.track == track && lane.param == param) return true;
+    for (const MotionLane& lane : pat.motion) if (lane.moves(track, param)) return true;
     return false;
 }
 
 /** @brief The next knob in direction `dir` that can still get a lane, starting with `from` itself if `dir` is 0. */
 uint8_t findKnob(const DawState& state, const Pattern& pat, uint8_t from, int dir) {
-    int id = from;
-    for (int i = 0; i < TRACK_PARAM_COUNT; ++i) {
-        if (dir != 0 || i > 0) id = (id + (dir < 0 ? -1 : 1) + TRACK_PARAM_COUNT) % TRACK_PARAM_COUNT;
-        const uint8_t param = static_cast<uint8_t>(id);
+    // The knobs of the track, then those shared by all tracks
+    constexpr int COUNT = TRACK_PARAM_COUNT + GLOBAL_PARAM_COUNT;
+    int place = isGlobalParam(from) ? TRACK_PARAM_COUNT + from - P_GLOBAL_FIRST : from;
+    for (int i = 0; i < COUNT; ++i) {
+        if (dir != 0 || i > 0) place = (place + (dir < 0 ? -1 : 1) + COUNT) % COUNT;
+        const uint8_t param = static_cast<uint8_t>(place < TRACK_PARAM_COUNT ? place : P_GLOBAL_FIRST + place - TRACK_PARAM_COUNT);
         if (actions::canAutomate(state, state.activeTrack, param) && !isUsed(pat, state.activeTrack, param)) return param;
     }
     return P_NONE;
 }
 
 uint8_t knobAsStep(const DawState& state, const MotionLane& lane) {
-    return static_cast<uint8_t>(state.tracks[lane.track].p[lane.param] * MOTION_SCALE + 0.5f);
+    return static_cast<uint8_t>(state.param(lane.track, lane.param) * MOTION_SCALE + 0.5f);
 }
 
 void laneName(const DawState& state, uint8_t track, uint8_t param, char* out, size_t len) {
-    snprintf(out, len, "T%u %s", track + 1U, engineParamName(state.tracks[track].engine, param));
+    if (isGlobalParam(param)) snprintf(out, len, "FX %s", paramDef(param).name);
+    else snprintf(out, len, "T%u %s", track + 1U, engineParamName(state.tracks[track].engine, param));
+}
+
+/** @brief Knobs shared by all tracks have a color of their own. */
+uint16_t laneColor(const UiPalette& pal, uint8_t track, uint8_t param) {
+    return isGlobalParam(param) ? pal.cyan : trackColor(pal, track);
 }
 
 } // namespace
@@ -132,7 +140,7 @@ void automationOnDraw(PondCanvas& canvas, const UiPalette& pal, const DawState& 
             canvas.drawString("+", 7, y + 4);
             continue;
         }
-        const uint16_t col = trackColor(pal, lane.track);
+        const uint16_t col = laneColor(pal, lane.track, lane.param);
         laneName(state, lane.track, lane.param, buf, sizeof(buf));
         canvas.setTextColor(sel ? pal.text : col);
         canvas.drawString(buf, 7, y);
@@ -167,12 +175,12 @@ void automationOnDraw(PondCanvas& canvas, const UiPalette& pal, const DawState& 
         char name[16];
         laneName(state, state.activeTrack, knob, name, sizeof(name));
         snprintf(buf, sizeof(buf), "< %s >", name);
-        canvas.setTextColor(trackColor(pal, state.activeTrack));
+        canvas.setTextColor(laneColor(pal, state.activeTrack, knob));
         canvas.drawString(buf, 84, 64);
         return;
     }
 
-    const uint16_t col = trackColor(pal, lane.track);
+    const uint16_t col = laneColor(pal, lane.track, lane.param);
     const uint8_t engine = state.tracks[lane.track].engine;
     const bool editing = state.autoRow > 0;
     const int at = editing ? state.autoStep : playStep;

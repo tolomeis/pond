@@ -229,8 +229,8 @@ namespace {
 
 void writeMotion(DawState& state, uint8_t pattern, uint8_t step, uint8_t track, uint8_t param) {
     for (MotionLane& lane : state.editBank.slots[pattern].motion) {
-        if (lane.track == track && lane.param == param) {
-            lane.val[step] = static_cast<uint8_t>(state.tracks[track].p[param] * MOTION_SCALE + 0.5f);
+        if (lane.moves(track, param)) {
+            lane.val[step] = static_cast<uint8_t>(state.param(track, param) * MOTION_SCALE + 0.5f);
             state.patternDirty = true;
             return;
         }
@@ -246,7 +246,7 @@ void recordMotion(DawState& state, const AudioEngine& audio, uint8_t track, uint
     // Reuse this knob's lane, or claim a free one
     MotionLane* lane = nullptr;
     for (MotionLane& l : state.editBank.slots[pattern].motion) {
-        if (l.track == track && l.param == param) { lane = &l; break; }
+        if (l.moves(track, param)) { lane = &l; break; }
         if (!l.used() && !lane) lane = &l;
     }
     if (!lane) {
@@ -300,6 +300,7 @@ void setParam(DawState& state, AudioEngine& audio, uint8_t track, ParamId id, fl
         state.globals[id - P_GLOBAL_FIRST] = value;
         audio.setParam(0, id, value);
         state.dirty = true;
+        recordMotion(state, audio, 0, id);
         return;
     }
     if (!isTrackParam(id) || track >= NUM_TRACKS) return;
@@ -375,12 +376,13 @@ void tickMotionRec(DawState& state, const AudioEngine& audio) {
 
 bool hasMotion(const DawState& state, uint8_t track) {
     for (const MotionLane& lane : state.activePattern().motion) {
-        if (lane.used() && lane.track == track) return true;
+        if (isTrackParam(lane.param) && lane.track == track) return true;
     }
     return false;
 }
 
 bool canAutomate(const DawState& state, uint8_t track, uint8_t param) {
+    if (isGlobalParam(param)) return (paramDef(param).flags & PF_MOD) != 0;
     if (!isTrackParam(param) || track >= NUM_TRACKS) return false;
     const uint8_t flags = paramDef(param).flags;
     return (flags & PF_MOD) && !((flags & PF_MELODIC) && track >= NUM_MELODIC_TRACKS) &&
@@ -389,9 +391,9 @@ bool canAutomate(const DawState& state, uint8_t track, uint8_t param) {
 
 void addMotion(DawState& state, AudioEngine& audio, uint8_t pattern, uint8_t lane, uint8_t track, uint8_t param) {
     MotionLane& l = state.editBank.slots[pattern].motion[lane];
-    l.track = track;
+    l.track = isGlobalParam(param) ? 0 : track;
     l.param = param;
-    memset(l.val, static_cast<int>(state.tracks[track].p[param] * MOTION_SCALE + 0.5f), sizeof(l.val));
+    memset(l.val, static_cast<int>(state.param(track, param) * MOTION_SCALE + 0.5f), sizeof(l.val));
     if (paramDef(param).flags & (PF_FX | PF_LFO)) ensureFx(state, audio);
     state.patternDirty = true;
     state.dirty = true;
@@ -414,7 +416,7 @@ void clearMotion(DawState& state, uint8_t track) {
     for (auto& latch : state.motionLatch) latch = {};
     const bool had = hasMotion(state, track);
     for (MotionLane& lane : state.activePattern().motion) {
-        if (lane.track == track) lane = MotionLane{};
+        if (isTrackParam(lane.param) && lane.track == track) lane = MotionLane{};
     }
     if (had) state.patternDirty = true;
     showToast(state, had ? "MOTION CLEARED" : "NO MOTION HERE", 900);
@@ -422,7 +424,9 @@ void clearMotion(DawState& state, uint8_t track) {
 
 void pushFullState(DawState& state, AudioEngine& audio) {
     // One burst must fit the audio command queue (128) with room for what is already waiting
-    static_assert(NUM_TRACKS * (TRACK_PARAM_COUNT + 2) + GLOBAL_PARAM_COUNT + 8 <= 112, "enlarge _cmdQueue");
+    constexpr int DRUM_PARAMS = 10; // Generous: most knobs are not for the drums, and are skipped below
+    static_assert(NUM_MELODIC_TRACKS * (TRACK_PARAM_COUNT + 2) + DRUM_PARAMS + 2 + GLOBAL_PARAM_COUNT + 8 <= 112,
+                  "enlarge _cmdQueue");
 
     releaseAllNotes(state, audio);
     state.liveRec = false;
@@ -452,6 +456,7 @@ void pushFullState(DawState& state, AudioEngine& audio) {
         for (uint8_t id = 0; id < TRACK_PARAM_COUNT; ++id) {
             if (id == P_VOICES) continue;
             const uint8_t flags = paramDef(id).flags;
+            if ((flags & PF_MELODIC) && t >= NUM_MELODIC_TRACKS) continue;
             if ((flags & PF_FILTER) && !tr.filterOverride) continue; // Keep the factory patch sound
             if ((flags & PF_ADSR) && !tr.adsrOverride) continue;
             if ((flags & PF_OSC) && !isNativeEngine(tr.engine)) continue;

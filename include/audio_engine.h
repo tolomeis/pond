@@ -15,7 +15,9 @@
 #pragma once
 
 #include "daw_types.h"
+#include "drive.h"
 #include "fx_bus.h"
+#include "lofi.h"
 #include "spsc_queue.h"
 #ifndef POND_PLATFORM_LINUX
 #include <freertos/FreeRTOS.h>
@@ -206,6 +208,9 @@ private:
     /** @brief Sends the AMY state behind the given `ParamFlags` groups from `_eff`. */
     void applyParamGroups(uint8_t track, uint8_t groups);
 
+    /** @brief Moves the knobs shared by all tracks along their automation. */
+    void tickGlobalMotion();
+
     /** @brief Moves motion lanes and LFOs forward (one track per block, i.e. ~86 updates/s each). */
     void tickModulation();
 
@@ -277,6 +282,15 @@ private:
 
     /** @brief Creates the drum track's eight sounds in AMY. */
     void setupDrumKit();
+
+    /** @brief How far a kick pushes the other tracks down right now: 1 when it hits, back to 0 in 3/4 of a beat. */
+    float kickDip() const;
+
+    /** @brief Runs the old record player over the finished block. */
+    void applyLofi(int16_t* samples);
+
+    /** @brief The gain that `applyMasterVolume()` asks AMY for. */
+    float masterGain() const;
 
     /** @brief Hits one drum. `velocity` is 0..1, more is cut to 1. */
     void playDrum(int lane, float velocity);
@@ -377,7 +391,8 @@ private:
 
     // Modulation: `_eff` is what is really sounding (knob value, replaced by motion, moved by the LFO)
     float _eff[NUM_TRACKS][TRACK_PARAM_COUNT] = {};
-    float _globals[GLOBAL_PARAM_COUNT] = {};
+    float _globals[GLOBAL_PARAM_COUNT] = {};    ///< Where the shared knobs were left
+    float _effGlobals[GLOBAL_PARAM_COUNT] = {}; ///< Where they really are, moved by automation
     uint32_t _modMask[NUM_TRACKS] = {0};   ///< Bit `id` set while motion or the LFO drives that parameter.
     float _lfoPhase[NUM_TRACKS] = {0};
     float _lfoRandom[NUM_TRACKS] = {0};
@@ -389,6 +404,9 @@ private:
     std::atomic<bool> _fxLowRam{false};
     std::atomic<bool> _soundLowRam{false};
     FxBus _fx;
+    TrackDrive _drive[NUM_TRACKS];
+    Lofi _lofi;
+    float _beatsSinceKick = 1000.0f;       ///< For `kickDip()`
     float _renderUsAvg = 0.0f;
 
     uint16_t _bpm = 120;                   ///< Current sequencer tempo in beats per minute.

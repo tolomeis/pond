@@ -44,6 +44,8 @@ const ParamDef TRACK_DEFS[] = {
     {"OSC5",  0.0f,  0.05f, 0, PF_OSC | PF_MELODIC | PF_MOD,      FMT_PERCENT,  nullptr},
     {"OSC6",  0.0f,  0.05f, 0, PF_OSC | PF_MELODIC | PF_MOD,      FMT_PERCENT,  nullptr},
     {"VOICE", 0.0f,  1.0f,  2, PF_MELODIC,                        FMT_ENUM,     VOICES_LABELS},
+    {"DRIVE", 0.0f,  0.05f, 0, PF_FX | PF_MOD,                    FMT_PERCENT,  nullptr},
+    {"DUCK",  0.0f,  0.05f, 0, PF_FX | PF_MELODIC | PF_MOD,       FMT_PERCENT,  nullptr},
 };
 static_assert(sizeof(TRACK_DEFS) / sizeof(TRACK_DEFS[0]) == TRACK_PARAM_COUNT, "one row per track ParamId");
 
@@ -51,6 +53,9 @@ const ParamDef GLOBAL_DEFS[] = {
     {"TIME",  3.0f,  1.0f,  DELAY_TIME_COUNT, PF_FX,              FMT_ENUM,     DELAY_TIME_LABELS},
     {"FDBK",  0.45f, 0.05f, 0, PF_FX,                             FMT_PERCENT,  nullptr},
     {"SIZE",  0.60f, 0.05f, 0, PF_FX,                             FMT_PERCENT,  nullptr},
+    {"DUST",  0.0f,  0.05f, 0, PF_FX | PF_MOD,                    FMT_PERCENT,  nullptr},
+    {"WOBBLE",0.0f,  0.05f, 0, PF_FX | PF_MOD,                    FMT_PERCENT,  nullptr},
+    {"AGE",   0.0f,  0.05f, 0, PF_FX | PF_MOD,                    FMT_PERCENT,  nullptr},
 };
 static_assert(sizeof(GLOBAL_DEFS) / sizeof(GLOBAL_DEFS[0]) == GLOBAL_PARAM_COUNT, "one row per global ParamId");
 
@@ -107,6 +112,19 @@ const char* engineParamName(uint8_t engine, uint8_t id) {
 }
 
 const char* engineParamHint(uint8_t engine, uint8_t id) {
+    switch (id) {
+        case P_DELAY_SEND:     return "send to delay";
+        case P_REVERB_SEND:    return "send to reverb";
+        case P_DRIVE:          return "distortion";
+        case P_DUCK:           return "dips on every kick";
+        case P_DELAY_TIME:     return "delay time";
+        case P_DELAY_FEEDBACK: return "delay repeats";
+        case P_REVERB_SIZE:    return "reverb room";
+        case P_DUST:           return "hiss and clicks";
+        case P_WOBBLE:         return "pitch drifts";
+        case P_AGE:            return "tape>broken radio";
+        default: break;
+    }
     if (id < P_OSC1 || id > P_OSC6) return "";
     if (engine == ENGINE_ANALOG) return ANALOG_HINTS[id - P_OSC1];
     return (engine == ENGINE_ADDITIVE) ? ADDITIVE_HINTS[id - P_OSC1] : "";

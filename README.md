@@ -18,7 +18,8 @@ Press **`Space`** to hear the demo, **`Tab`** to change screen, and `` ` `` for 
 - **Five engines**: Juno-6, DX7 and piano from AMY, plus Pond's own **analog** (sine to pulse in one knob) and **additive** (48 harmonics) synths.
 - **Sequencer** with accent, slide, note length and swing. Type notes in, or record them live.
 - **Song mode**: put patterns in order, with repeats, transpose and mutes for each row.
-- **Sound design** with live graphs: seven filter types, envelope, tempo-synced LFO, delay and reverb. Knob movements can be recorded into a pattern.
+- **Sound design** with live graphs: seven filter types, envelope, tempo-synced LFO, delay, reverb, distortion and sidechain. Knob movements can be recorded into a pattern.
+- **Lofi in three knobs**: dust, wobble and age make the whole mix sound like an old record.
 - **MIDI** over USB-C and serial, in and out, with separate routing for each track.
 - **Songs are text files** on the SD card. Read them, edit them, share them, and load only the sounds or only the patterns.
 - **Steady sound**: audio has a processor core of its own, so drawing and saving don't interrupt it.

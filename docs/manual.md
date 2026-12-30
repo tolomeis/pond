@@ -233,11 +233,23 @@ With `JUNO`, `DX7` and `PIANO`, the filter and envelope pages say `PTCH` until y
 
 Moves a knob by itself, in time with the song. `RATE` goes from 8 bars to 1/32, `DEPTH` is how far it moves, and `DEST` is the knob: cutoff, resonance, volume, delay, reverb, and the first two `OSC` knobs of ANALOG and ADDIT.
 
-### `FX`: delay and reverb
+### `FX`: effects
 
 <img src="images/synth_fx.png" width="480" alt="Effects page" />
 
-`DELAY` and `REVERB` set how much of this track goes into each effect. `TIME`, `FDBK` and `SIZE` are shared by all tracks.
+On the left, the knobs of this track:
+
+- `DELAY` and `REVERB`: how much of the track goes into each effect.
+- `DRIVE`: distortion, from warm to fuzz. The loudness stays about the same.
+- `DUCK`: every kick pushes the track down for a moment (sidechain). Good on chords and basses. The drums don't have it, and it needs a kick that plays: no effect while the drums are muted.
+
+On the right, the knobs shared by all tracks. `TIME` and `FDBK` belong to the delay, `SIZE` to the reverb. The last three turn the whole mix into an old record:
+
+- `DUST`: hiss and clicks, only while the song plays. They get quieter on every kick.
+- `WOBBLE`: the pitch drifts, like a warped record or a tired tape. Above 50% it sounds out of tune on purpose. It also delays the sound a little, up to 11 ms at 100%.
+- `AGE`: from a cassette, to an old sampler, to a broken radio.
+
+For lofi, start with all three around 35%, 75 to 85 BPM and 60% swing.
 
 ## Recording knob movements
 
@@ -261,7 +273,7 @@ The four knobs are on the left. The bars are the 16 steps of the chosen one. A s
 | `Backspace` | Clear the step |
 | `Fn`+`Backspace` | Remove the knob from the pattern |
 
-The knobs belong to the active track. Choose another one with `Fn`+`1` to `4`.
+The knobs belong to the active track. Choose another one with `Fn`+`1` to `4`. After them come `FX DUST`, `FX WOBBLE` and `FX AGE`, which are shared by all tracks.
 
 Automation and the LFO work together: the LFO swings around the value you drew. You can also automate the LFO's `DEPTH`, for a wobble that grows during a build.
 
